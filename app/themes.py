@@ -108,10 +108,10 @@ THEMES: List[Dict[str, object]] = [
     {
         "id": "christmas_eve",
         "name": "Christmas Eve",
-        "subtitle": "Deep pine green, rich crimson & warm gold",
-        "style": "breathing",
-        "colors": ["#0F5132", "#B91C1C", "#F59E0B"],
-        "speed": 0.65,
+        "subtitle": "Vivid crimson & bright emerald wave",
+        "style": "wave",
+        "colors": ["#FF1414", "#00E640"],
+        "speed": 0.45,
     },
     {
         "id": "clean_white",

@@ -45,9 +45,23 @@ foreach ($d in $devs.devices) {
     Write-Host ("  - [" + $d.id + "] " + $d.name + " (" + $d.type + ", mode=" + $d.active_mode + ")")
 }
 
-$body = @{ mode = "theme"; theme_id = "christmas_eve"; style = "static"; brightness = 85 } | ConvertTo-Json
+$body = @{ mode = "theme"; theme_id = "christmas_eve"; use_custom_colors = $false; style = "wave"; brightness = 100; speed = 0.45 } | ConvertTo-Json
 $res = Invoke-RestMethod -Uri "http://127.0.0.1:8742/api/mode" -Method Post -ContentType "application/json" -Body $body -TimeoutSec 10
-Write-Host ("Applied mode: " + $res.mode + " / " + $res.theme_id + " | error: " + $res.openrgb.last_error)
+Write-Host ("Applied mode: " + $res.mode + " / " + $res.theme_id + " | style: " + $res.style + " | brightness: " + $res.brightness + " | speed: " + $res.speed + " | error: " + $res.openrgb.last_error)
+
+# Global hotkeys status
+try {
+    $hk = Invoke-RestMethod -Uri "http://127.0.0.1:8742/api/hotkeys" -TimeoutSec 10
+    Write-Host ("Global hotkeys: supported=" + $hk.supported + " running=" + $hk.running + " registered=" + $hk.registered_count + "/" + $hk.total + " all_registered=" + $hk.all_registered)
+    foreach ($k in $hk.hotkeys) {
+        $st = if ($k.registered) { "REGISTERED" } else { "FAILED: " + $k.error }
+        Write-Host ("  - " + $k.combo + " -> " + $k.label + " [" + $st + "]")
+    }
+    Write-Host "HOTKEYS_JSON:"
+    $hk | ConvertTo-Json -Depth 5
+} catch {
+    Write-Host "Global hotkeys status unavailable: $_"
+}
 
 # Register in Master Local AI Apps Hub if present
 $RegScript = "C:\Users\donta\AI-Apps\register-app.ps1"

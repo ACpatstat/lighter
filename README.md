@@ -17,6 +17,20 @@
 
 It automatically starts OpenRGB minimized in server mode, starts Lighter on `http://127.0.0.1:8742`, and opens a clean app window in Microsoft Edge.
 
+## Global Shortcuts
+Lighter registers native Windows global hotkeys (via the standard Win32 `RegisterHotKey` API, no keyboard hooks), so you can switch lighting modes from anywhere, even mid-game:
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Alt+1` | Ambient Screen Sync (match game / screen colors) |
+| `Ctrl+Alt+2` | Audio / Music Reactive |
+| `Ctrl+Alt+3` | Live PC Status (CPU/GPU temps) |
+| `Ctrl+Alt+4` | Christmas Eve bright crimson & emerald wave |
+| `Ctrl+Alt+5` | Next curated theme (skips Stealth Off) |
+| `Ctrl+Alt+0` | Stealth Off (all lights blackout) |
+
+Check registration status anytime at `http://127.0.0.1:8742/api/hotkeys` or in the **Global Shortcuts** card in the Lighter window. Hotkeys are released automatically when Lighter closes.
+
 ## How to Customize or Add Themes
 Open `app/themes.py` in any editor and add a new entry to the `THEMES` list:
 

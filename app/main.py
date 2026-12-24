@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .effects import LightingEngine
+from .hotkeys import HotkeyManager
 from .openrgb_bridge import OpenRGBBridge
 from .telemetry import TelemetryReader
 from .themes import THEMES
@@ -38,6 +39,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 bridge = OpenRGBBridge(host="127.0.0.1", port=6742)
 telemetry = TelemetryReader(cache_seconds=0.75)
 engine = LightingEngine(bridge=bridge, telemetry=telemetry)
+hotkeys = HotkeyManager(apply_settings=engine.update_settings, get_state=engine.get_state)
 
 
 @asynccontextmanager
@@ -48,9 +50,11 @@ async def lifespan(_app: FastAPI):
         engine.audio.start()
     engine.start()
     start_syswatch_watcher()
+    hotkeys.start()
     try:
         yield
     finally:
+        hotkeys.stop()
         _syswatch_stop.set()
         bridge.stop_watchdog()
         engine.stop()
@@ -210,6 +214,11 @@ def launch_openrgb() -> Dict[str, Any]:
 def update_mode(body: ModeUpdate) -> Dict[str, Any]:
     payload = body.model_dump(exclude_none=True)
     return engine.update_settings(payload)
+
+
+@app.get("/api/hotkeys")
+def get_hotkeys() -> Dict[str, Any]:
+    return hotkeys.status()
 
 
 @app.get("/api/telemetry")

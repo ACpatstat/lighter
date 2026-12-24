@@ -329,3 +329,25 @@ async function init() {
 }
 
 init();
+
+async function loadHotkeys() {
+  const tag = $("hotkeysStatus");
+  if (!tag) return;
+  try {
+    const hk = await api("/api/hotkeys");
+    tag.textContent = !hk.supported
+      ? "Windows only"
+      : `${hk.registered_count}/${hk.total} active`;
+    for (const k of hk.hotkeys || []) {
+      const li = document.querySelector(`.hotkey-list li[data-combo="${k.combo}"]`);
+      if (!li) continue;
+      li.classList.toggle("ok", !!k.registered);
+      li.classList.toggle("fail", hk.supported && !k.registered);
+      li.title = k.registered ? "Registered" : (k.error || "Not registered");
+    }
+  } catch (e) {
+    tag.textContent = "Unavailable";
+  }
+}
+setTimeout(loadHotkeys, 1500);
+setInterval(loadHotkeys, 15000);
