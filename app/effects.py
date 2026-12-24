@@ -48,16 +48,47 @@ ALERT_COLORS: Dict[str, RGB] = {
 
 
 class AudioEnergyMonitor:
-    """Captures Windows WASAPI loopback audio energy gracefully in the background."""
+    """WASAPI loopback capture with device selection, FFT bands, beat detection and rolling AGC.
+
+    Why this exists: the old engine used a fixed "rms * 5.5" scale, so loud music that
+    arrives quiet on the loopback (low app/Windows volume, quiet masters) showed ~6%.
+    This version normalizes against a rolling peak (AGC) so playing music always spans
+    a full 0-100% reactive range, while silence stays near 0%.
+
+    Capture uses callback streams: WASAPI loopback delivers no frames at all while an
+    endpoint is idle, so blocking reads would hang. All loopback endpoints are opened,
+    which lets "auto" follow the Windows default and fall back to whichever endpoint is
+    actually playing audio.
+    """
+
+    NOISE_FLOOR = 0.0015      # RMS below this (-56 dBFS) counts as silence
+    PEAK_FLOOR = 0.004        # minimum AGC reference so tiny signals are not blown up
+    PEAK_TAU_S = 3.5          # rolling peak decay time constant (~3-4 s)
+    DEVICE_REFRESH_S = 3.0
+    SILENCE_HOLD_S = 1.5      # auto fallback only after the default has been quiet this long
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._energy: float = 0.0
+        self._raw_rms: float = 0.0
+        self._bands: Dict[str, float] = {"bass": 0.0, "mid": 0.0, "high": 0.0}
+        self._beat: float = 0.0
+        self._beat_count: int = 0
         self._active: bool = False
         self._status_msg: str = "Ready" if AUDIO_AVAILABLE else "Install pyaudiowpatch for WASAPI loopback"
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
+        self.selection: str = "auto"        # "auto" | device index | device name
+        self.sensitivity: float = 1.5       # 0.5 .. 3.0
+        self._devices: List[Dict[str, Any]] = []
+        self._default_index: Optional[int] = None
+        self._default_name: str = ""
+        self._active_index: Optional[int] = None
+        self._active_name: str = ""
+        self._active_reason: str = ""
+
+    # ---------------------------------------------------------------- lifecycle
     def start(self) -> None:
         if not AUDIO_AVAILABLE:
             self._status_msg = "pyaudiowpatch not installed"
@@ -71,72 +102,368 @@ class AudioEnergyMonitor:
     def stop(self) -> None:
         self._stop_event.set()
         self._active = False
+        with self._lock:
+            self._energy = 0.0
+            self._beat = 0.0
+            self._bands = {"bass": 0.0, "mid": 0.0, "high": 0.0}
 
+    def configure(self, selection: Optional[str] = None, sensitivity: Optional[float] = None) -> None:
+        with self._lock:
+            if selection is not None:
+                sel = str(selection).strip()
+                self.selection = sel if sel else "auto"
+            if sensitivity is not None:
+                self.sensitivity = max(0.5, min(3.0, float(sensitivity)))
+
+    # ---------------------------------------------------------------- readouts
     def get_energy(self) -> float:
         with self._lock:
             return self._energy
 
-    def status(self) -> Dict[str, Any]:
-        return {
-            "available": AUDIO_AVAILABLE,
-            "active": self._active,
-            "energy": round(self.get_energy(), 3),
-            "message": self._status_msg,
-        }
+    def snapshot(self) -> Dict[str, float]:
+        with self._lock:
+            return {
+                "energy": self._energy,
+                "bass": self._bands["bass"],
+                "mid": self._bands["mid"],
+                "high": self._bands["high"],
+                "beat": self._beat,
+            }
 
-    def _run(self) -> None:
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "available": AUDIO_AVAILABLE,
+                "active": self._active,
+                "energy": round(self._energy, 3),
+                "energy_pct": int(round(self._energy * 100)),
+                "raw_rms": round(self._raw_rms, 5),
+                "bass": round(self._bands["bass"], 3),
+                "mid": round(self._bands["mid"], 3),
+                "high": round(self._bands["high"], 3),
+                "beat": round(self._beat, 3),
+                "beat_count": self._beat_count,
+                "selection": self.selection,
+                "sensitivity": round(self.sensitivity, 2),
+                "device": self._active_name,
+                "device_index": self._active_index,
+                "device_reason": self._active_reason,
+                "default_device": self._default_name,
+                "default_device_index": self._default_index,
+                "message": self._status_msg,
+            }
+
+    @staticmethod
+    def list_devices() -> Dict[str, Any]:
+        """Enumerate WASAPI loopback endpoints and Windows' default playback loopback."""
+        if not AUDIO_AVAILABLE:
+            return {"available": False, "default_index": None, "default_name": "", "devices": [],
+                    "message": "pyaudiowpatch not installed"}
         p = None
-        stream = None
         try:
             p = pyaudio.PyAudio()
-            wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
-            default_speakers = p.get_device_info_by_index(wasapi_info["defaultOutputDevice"])
-            if not default_speakers.get("isLoopbackDevice", False):
-                loopback = None
-                for dev in p.get_loopback_device_info_generator():
-                    if default_speakers["name"] in dev["name"]:
-                        loopback = dev
-                        break
-                if loopback is None:
-                    self._status_msg = "No WASAPI loopback device found"
-                    return
-                default_speakers = loopback
+            default_index, default_name = AudioEnergyMonitor._default_loopback(p)
+            devices = []
+            for dev in p.get_loopback_device_info_generator():
+                idx = int(dev["index"])
+                devices.append({
+                    "index": idx,
+                    "name": str(dev["name"]),
+                    "channels": int(dev.get("maxInputChannels", 2)),
+                    "sample_rate": int(dev.get("defaultSampleRate", 48000)),
+                    "is_default": idx == default_index,
+                })
+            return {"available": True, "default_index": default_index, "default_name": default_name,
+                    "devices": devices, "message": "ok"}
+        except Exception as exc:
+            return {"available": True, "default_index": None, "default_name": "", "devices": [],
+                    "message": f"Audio device listing failed: {exc}"}
+        finally:
+            try:
+                if p is not None:
+                    p.terminate()
+            except Exception:
+                pass
 
-            channels = max(1, int(default_speakers.get("maxInputChannels", 2)))
-            rate = int(default_speakers.get("defaultSampleRate", 48000))
-            chunk = 1024
-            stream = p.open(
-                format=pyaudio.paInt16,
-                channels=channels,
-                rate=rate,
-                frames_per_buffer=chunk,
-                input=True,
-                input_device_index=int(default_speakers["index"]),
-            )
-            self._active = True
-            self._status_msg = f"Listening to {default_speakers['name']}"
+    def devices_info(self) -> Dict[str, Any]:
+        info = self.list_devices()
+        st = self.status()
+        info.update({
+            "selection": st["selection"],
+            "active_device": st["device"],
+            "active_device_index": st["device_index"],
+            "active_reason": st["device_reason"],
+            "listening": st["active"],
+        })
+        return info
 
-            smooth = 0.0
+    @staticmethod
+    def _default_loopback(p: Any) -> tuple:
+        # pyaudiowpatch helper: the loopback twin of Windows' current default playback device.
+        try:
+            d = p.get_default_wasapi_loopback()
+            if d:
+                return int(d["index"]), str(d["name"])
+        except Exception:
+            pass
+        try:
+            wasapi = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+            out = p.get_device_info_by_index(wasapi["defaultOutputDevice"])
+            if out.get("isLoopbackDevice", False):
+                return int(out["index"]), str(out["name"])
+            for dev in p.get_loopback_device_info_generator():
+                if out["name"] in dev["name"]:
+                    return int(dev["index"]), str(dev["name"])
+        except Exception:
+            pass
+        return None, ""
+
+    # ---------------------------------------------------------------- capture
+    def _run(self) -> None:
+        p = None
+        streams: Dict[int, Any] = {}
+        latest: Dict[int, Any] = {}
+        last_data: Dict[int, float] = {}
+        latest_lock = threading.Lock()
+        try:
+            p = pyaudio.PyAudio()
+
+            def make_cb(idx: int):
+                def cb(in_data, frame_count, time_info, status):
+                    with latest_lock:
+                        latest[idx] = in_data
+                        last_data[idx] = time.monotonic()
+                    return (None, pyaudio.paContinue)
+                return cb
+
+            def close_all() -> None:
+                for s in list(streams.values()):
+                    try:
+                        s.stop_stream()
+                        s.close()
+                    except Exception:
+                        pass
+                streams.clear()
+
+            channels: Dict[int, int] = {}
+            rates: Dict[int, int] = {}
+            names: Dict[int, str] = {}
+            last_refresh = 0.0
+            default_quiet_since: Optional[float] = None
+            fallback_index: Optional[int] = None
+
+            # AGC + envelope state
+            peak = self.PEAK_FLOOR
+            band_peak = {"bass": self.PEAK_FLOOR, "mid": self.PEAK_FLOOR, "high": self.PEAK_FLOOR}
+            env = 0.0
+            band_env = {"bass": 0.0, "mid": 0.0, "high": 0.0}
+            bass_hist: Deque[float] = deque(maxlen=43)  # ~1 s at 23 ms hops
+            beat_env = 0.0
+            last_beat_t = 0.0
+            prev_t = time.monotonic()
+            windows: Dict[int, Any] = {}
+
             while not self._stop_event.is_set():
-                data = stream.read(chunk, exception_on_overflow=False)
-                samples = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
-                if samples.size == 0:
-                    continue
-                rms = float(np.sqrt(np.mean(samples * samples)))
-                # Normalize typical desktop music loudness into 0..1
-                level = min(1.0, rms * 5.5)
-                smooth = smooth * 0.65 + level * 0.35
+                now = time.monotonic()
+
+                # ---- refresh device list / reopen streams when endpoints change
+                if now - last_refresh >= self.DEVICE_REFRESH_S or not streams:
+                    last_refresh = now
+                    try:
+                        default_index, default_name = self._default_loopback(p)
+                        devs = list(p.get_loopback_device_info_generator())
+                    except Exception:
+                        default_index, default_name, devs = None, "", []
+                    current_ids = {int(d["index"]) for d in devs}
+                    if current_ids != set(streams.keys()) or default_index != self._default_index:
+                        close_all()
+                        for d in devs:
+                            idx = int(d["index"])
+                            ch = max(1, int(d.get("maxInputChannels", 2)))
+                            rate = int(d.get("defaultSampleRate", 48000))
+                            try:
+                                s = p.open(format=pyaudio.paInt16, channels=ch, rate=rate,
+                                           frames_per_buffer=1024, input=True,
+                                           input_device_index=idx, stream_callback=make_cb(idx))
+                                streams[idx] = s
+                                channels[idx] = ch
+                                rates[idx] = rate
+                                names[idx] = str(d["name"])
+                            except Exception:
+                                continue
+                        with latest_lock:
+                            for k in list(latest.keys()):
+                                if k not in streams:
+                                    latest.pop(k, None)
+                                    last_data.pop(k, None)
+                    with self._lock:
+                        self._default_index = default_index
+                        self._default_name = default_name
+                        self._devices = [{"index": int(d["index"]), "name": str(d["name"])} for d in devs]
+                        selection = self.selection
+                        sensitivity = self.sensitivity
+                    self._active = bool(streams)
+                    if not streams:
+                        self._status_msg = "No WASAPI loopback device could be opened"
+
+                # ---- gather the most recent audio block per endpoint
+                with latest_lock:
+                    blocks = dict(latest)
+                    stamps = dict(last_data)
+                    latest.clear()
+
+                mono: Dict[int, Any] = {}
+                rms: Dict[int, float] = {}
+                for idx in streams:
+                    fresh = (now - stamps.get(idx, 0.0)) < 0.25
+                    data = blocks.get(idx)
+                    if not fresh or data is None:
+                        rms[idx] = 0.0
+                        continue
+                    x = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+                    ch = channels.get(idx, 2)
+                    if ch > 1 and x.size >= ch:
+                        x = x[: (x.size // ch) * ch].reshape(-1, ch).mean(axis=1)
+                    mono[idx] = x
+                    rms[idx] = float(np.sqrt(np.mean(x * x))) if x.size else 0.0
+
+                # ---- choose which endpoint to listen to
+                chosen: Optional[int] = None
+                reason = ""
+                if selection != "auto":
+                    for idx in streams:
+                        if str(idx) == selection or names.get(idx, "") == selection:
+                            chosen = idx
+                            reason = "selected"
+                            break
+                    if chosen is None:
+                        # name match ignoring the " [Loopback]" suffix differences
+                        for idx in streams:
+                            if selection.lower() in names.get(idx, "").lower():
+                                chosen = idx
+                                reason = "selected"
+                                break
+                    if chosen is None:
+                        reason = "selected device not found; using Windows default"
+                if chosen is None:
+                    default_index = self._default_index
+                    if default_index in streams:
+                        chosen = default_index
+                        if reason == "":
+                            reason = "Windows default"
+                    elif streams:
+                        chosen = next(iter(streams))
+                        reason = reason or "first available loopback"
+                    # Auto fallback: default is silent but another endpoint is playing.
+                    if selection == "auto" and chosen is not None:
+                        if rms.get(chosen, 0.0) >= self.NOISE_FLOOR:
+                            default_quiet_since = None
+                            fallback_index = None
+                        else:
+                            if default_quiet_since is None:
+                                default_quiet_since = now
+                            others = [(rms.get(i, 0.0), i) for i in streams if i != chosen]
+                            loud = max(others) if others else (0.0, None)
+                            if fallback_index is not None and rms.get(fallback_index, 0.0) >= self.NOISE_FLOOR:
+                                chosen = fallback_index
+                                reason = "Windows default is silent; following the endpoint playing audio"
+                            elif now - default_quiet_since >= self.SILENCE_HOLD_S and loud[0] >= self.NOISE_FLOOR:
+                                fallback_index = loud[1]
+                                chosen = fallback_index
+                                reason = "Windows default is silent; following the endpoint playing audio"
+
+                x = mono.get(chosen) if chosen is not None else None
+                level_rms = rms.get(chosen, 0.0) if chosen is not None else 0.0
+
+                dt = max(0.005, min(0.2, now - prev_t))
+                prev_t = now
+
+                # ---- FFT bands
+                bass_raw = mid_raw = high_raw = 0.0
+                if x is not None and x.size >= 64:
+                    n = int(x.size)
+                    win = windows.get(n)
+                    if win is None:
+                        win = np.hanning(n).astype(np.float32)
+                        windows[n] = win
+                    spec = np.abs(np.fft.rfft(x * win)) * (2.0 / max(1.0, float(np.sum(win))))
+                    freqs = np.fft.rfftfreq(n, d=1.0 / float(rates.get(chosen, 48000)))
+
+                    def band(lo: float, hi: float) -> float:
+                        m = (freqs >= lo) & (freqs < hi)
+                        if not np.any(m):
+                            return 0.0
+                        return float(np.sqrt(np.sum(spec[m] ** 2)) / math.sqrt(2.0))
+
+                    bass_raw = band(20.0, 250.0)
+                    mid_raw = band(250.0, 2000.0)
+                    high_raw = band(2000.0, 12000.0)
+
+                # ---- rolling AGC: fast rise, slow decay (~3.5 s)
+                decay = math.exp(-dt / self.PEAK_TAU_S)
+                drive = max(level_rms, bass_raw * 0.8)
+                peak = drive if drive > peak else max(self.PEAK_FLOOR, peak * decay)
+
+                def agc(value: float, ref: float) -> float:
+                    if value < self.NOISE_FLOOR or ref <= 0.0:
+                        return 0.0
+                    norm = min(1.0, value / ref)
+                    # sensitivity 1.5 -> exponent 0.67 (lifts musical mids); 0.5 -> 2.0 (gentler)
+                    shaped = norm ** (1.0 / max(0.5, sensitivity))
+                    # soft gate just above the noise floor to keep silence at 0
+                    gate = min(1.0, max(0.0, (value - self.NOISE_FLOOR) / (self.NOISE_FLOOR * 2.0)))
+                    return max(0.0, min(1.0, shaped * gate))
+
+                target = agc(drive, peak)
+                for key, raw in (("bass", bass_raw), ("mid", mid_raw), ("high", high_raw)):
+                    bp = band_peak[key]
+                    band_peak[key] = raw if raw > bp else max(self.PEAK_FLOOR, bp * decay)
+                    bt = agc(raw, band_peak[key])
+                    # fast attack, musical decay
+                    a = 0.75 if bt > band_env[key] else 0.22
+                    band_env[key] = band_env[key] + (bt - band_env[key]) * a
+
+                a = 0.8 if target > env else 0.2
+                env = env + (target - env) * a
+
+                # ---- beat detection on bass energy
+                bass_hist.append(bass_raw)
+                beat_hit = False
+                if len(bass_hist) >= 12 and bass_raw > self.NOISE_FLOOR:
+                    avg = float(sum(bass_hist)) / len(bass_hist)
+                    if bass_raw > avg * 1.35 and (now - last_beat_t) > 0.16 and band_env["bass"] > 0.25:
+                        beat_hit = True
+                        last_beat_t = now
+                beat_env = 1.0 if beat_hit else beat_env * math.exp(-dt / 0.22)
+
                 with self._lock:
-                    self._energy = smooth
+                    self._energy = env
+                    self._raw_rms = level_rms
+                    self._bands = dict(band_env)
+                    self._beat = beat_env
+                    if beat_hit:
+                        self._beat_count += 1
+                    self._active_index = chosen
+                    self._active_name = names.get(chosen, "") if chosen is not None else ""
+                    self._active_reason = reason
+                    if streams:
+                        label = self._active_name.replace(" [Loopback]", "")
+                        prefix = "Auto -> " if selection == "auto" else ""
+                        self._status_msg = f"Listening to {prefix}{label}" if label else "Waiting for audio device"
+
+                self._stop_event.wait(0.023)
         except Exception as exc:
             self._active = False
             self._status_msg = f"Audio unavailable: {exc}"
         finally:
             self._active = False
             try:
-                if stream is not None:
-                    stream.stop_stream()
-                    stream.close()
+                for s in list(streams.values()):
+                    try:
+                        s.stop_stream()
+                        s.close()
+                    except Exception:
+                        pass
             except Exception:
                 pass
             try:
@@ -166,10 +493,15 @@ class LightingEngine:
         self.speed: float = 1.0
         self.ambient_smoothing: float = 0.35
         self.ambient_saturation: float = 1.45
+        self.audio_device: str = "auto"
+        self.audio_sensitivity: float = 1.5
 
         # Live runtime state
         self._preview_colors: List[str] = ["#FF2A85"] * 8
         self._ambient_prev: List[RGB] = [(0, 240, 255)] * 8
+        self._audio_level: float = 0.12
+        self._audio_bands: Dict[str, float] = {"bass": 0.0, "mid": 0.0, "high": 0.0}
+        self._audio_beat: float = 0.0
 
         # Alert override state
         self._alert_until: float = 0.0
@@ -178,6 +510,7 @@ class LightingEngine:
         self._alert_log: Deque[Dict[str, Any]] = deque(maxlen=25)
 
         self._load_config()
+        self.audio.configure(selection=self.audio_device, sensitivity=self.audio_sensitivity)
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -205,6 +538,8 @@ class LightingEngine:
             self.speed = max(0.1, min(3.0, float(data.get("speed", self.speed))))
             self.ambient_smoothing = max(0.05, min(0.95, float(data.get("ambient_smoothing", self.ambient_smoothing))))
             self.ambient_saturation = max(1.0, min(2.5, float(data.get("ambient_saturation", self.ambient_saturation))))
+            self.audio_device = str(data.get("audio_device", self.audio_device) or "auto")
+            self.audio_sensitivity = max(0.5, min(3.0, float(data.get("audio_sensitivity", self.audio_sensitivity))))
             if isinstance(data.get("devices_enabled"), dict):
                 self.bridge.load_enabled_map(data["devices_enabled"])
         except Exception:
@@ -222,6 +557,8 @@ class LightingEngine:
                 "speed": self.speed,
                 "ambient_smoothing": self.ambient_smoothing,
                 "ambient_saturation": self.ambient_saturation,
+                "audio_device": self.audio_device,
+                "audio_sensitivity": self.audio_sensitivity,
                 "devices_enabled": self.bridge.get_enabled_map(),
             }
         try:
@@ -271,6 +608,14 @@ class LightingEngine:
             if "ambient_saturation" in payload:
                 self.ambient_saturation = max(1.0, min(2.5, float(payload["ambient_saturation"])))
 
+            if "audio_device" in payload:
+                sel = str(payload["audio_device"]).strip()
+                self.audio_device = sel if sel else "auto"
+            if "audio_sensitivity" in payload:
+                self.audio_sensitivity = max(0.5, min(3.0, float(payload["audio_sensitivity"])))
+            if "audio_device" in payload or "audio_sensitivity" in payload:
+                self.audio.configure(selection=self.audio_device, sensitivity=self.audio_sensitivity)
+
         self.save_config()
         return self.get_state()
 
@@ -310,6 +655,8 @@ class LightingEngine:
                 "speed": self.speed,
                 "ambient_smoothing": self.ambient_smoothing,
                 "ambient_saturation": self.ambient_saturation,
+                "audio_device": self.audio_device,
+                "audio_sensitivity": self.audio_sensitivity,
                 "preview_colors": list(self._preview_colors),
                 "alert_active": alert_remaining > 0.0,
                 "alert_level": self._alert_level if alert_remaining > 0.0 else None,
@@ -398,17 +745,59 @@ class LightingEngine:
             out.append(scale_rgb(lerp_rgb(base, accent, mix), pulse))
         return out
 
+    def _smooth_audio(self, current: float, target: float, attack: float = 0.7, release: float = 0.16) -> float:
+        alpha = attack if target > current else release
+        return current + (target - current) * alpha
+
     def _compute_audio_frame(self, t: float) -> List[RGB]:
+        """Audio Reactive: bass hits surge brightness, beats flash, mids/highs ripple color."""
         colors = self._active_palette_rgb()
-        energy = self.audio.get_energy()
-        # Keep a gentle floor so the desk never goes pitch black between songs
-        level = 0.16 + 0.84 * energy
-        shift = (t * (0.18 + energy * 0.9)) % 1.0
+        snap = self.audio.snapshot()
+        energy = snap["energy"]
+        bass = snap["bass"]
+        mid = snap["mid"]
+        high = snap["high"]
+        beat = snap["beat"]
+
+        # Overall level: gentle floor between songs, strong punch from bass + beats
+        drive = max(energy, bass * 0.95)
+        target = 0.10 + 0.62 * drive + 0.20 * bass * drive + 0.28 * beat
+        target = max(0.0, min(1.0, target))
+        self._audio_level = self._smooth_audio(self._audio_level, target, attack=0.72, release=0.14)
+        self._audio_bands["bass"] = self._smooth_audio(self._audio_bands["bass"], bass, 0.75, 0.15)
+        self._audio_bands["mid"] = self._smooth_audio(self._audio_bands["mid"], mid, 0.6, 0.18)
+        self._audio_bands["high"] = self._smooth_audio(self._audio_bands["high"], high, 0.6, 0.2)
+        self._audio_beat = max(beat, self._audio_beat * 0.75)
+
+        lvl = self._audio_level
+        b = self._audio_bands["bass"]
+        m = self._audio_bands["mid"]
+        h = self._audio_bands["high"]
+        bt = self._audio_beat
+
+        n = 8
         cycle = colors + [colors[0]]
-        return [
-            scale_rgb(sample_palette(cycle, (i / 8.0 + shift) % 1.0), level)
-            for i in range(8)
-        ]
+        # Mids drive the color flow speed; highs add shimmer ripples
+        shift = (t * self.speed * (0.10 + 0.55 * m)) % 1.0
+        bright_accent = lerp_rgb(colors[-1], (255, 255, 255), 0.35 + 0.4 * bt)
+
+        out: List[RGB] = []
+        for i in range(n):
+            pos = (i / float(n) + shift) % 1.0
+            base = sample_palette(cycle, pos)
+            # Ripple travelling outward from the center on highs
+            ripple = 0.5 + 0.5 * math.sin(t * (4.0 + 10.0 * h) - abs(i - (n - 1) / 2.0) * 1.1)
+            local = lvl * (0.86 + 0.14 * ripple * (0.3 + 0.7 * h))
+            # Bass surge: whole rig blooms, strongest toward the middle of the keyboard
+            center = 1.0 - abs(i - (n - 1) / 2.0) / ((n - 1) / 2.0)
+            local = local + 0.22 * b * b * (0.5 + 0.5 * center)
+            local = max(0.0, min(1.0, local))
+            col = scale_rgb(base, local)
+            # Beat flash: blend toward a bright accent on each detected kick
+            if bt > 0.05:
+                col = lerp_rgb(col, scale_rgb(bright_accent, min(1.0, 0.55 + 0.45 * lvl)), min(0.7, bt * 0.7))
+            out.append(col)
+        return out
 
     def _loop(self) -> None:
         sct = None

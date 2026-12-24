@@ -134,7 +134,7 @@ function renderState(s) {
   } else if (s.mode === "pc_status") {
     $("activeSummary").textContent = `Thermal status: ${s.telemetry?.status_label || "Cool"}`;
   } else {
-    $("activeSummary").textContent = s.audio?.message || "WASAPI Audio Reactive";
+    $("activeSummary").textContent = `${s.audio?.message || "WASAPI Audio Reactive"} - ${Math.round((s.audio?.energy || 0) * 100)}%`;
   }
 
   // Alert banner
@@ -161,10 +161,7 @@ function renderState(s) {
   $("ambientControls").classList.toggle("hidden", s.mode !== "ambient");
   $("audioMeterWrap").classList.toggle("hidden", s.mode !== "audio");
   if (s.mode === "audio") {
-    const pct = Math.round((s.audio?.energy || 0) * 100);
-    $("audioEnergyVal").textContent = `${pct}%`;
-    $("audioMeterFill").style.width = `${pct}%`;
-    $("audioStatusHint").textContent = s.audio?.message || "";
+    renderAudioPanel(s);
   } else {
     $("audioStatusHint").textContent = "";
   }
@@ -179,6 +176,11 @@ function renderState(s) {
     $("smoothingVal").textContent = `${Math.round(s.ambient_smoothing * 100)}%`;
     $("saturationSlider").value = s.ambient_saturation;
     $("saturationVal").textContent = `${Number(s.ambient_saturation).toFixed(2)}x`;
+    if ($("audioSensitivitySlider")) {
+      const sens = Number(s.audio_sensitivity ?? s.audio?.sensitivity ?? 1.5);
+      $("audioSensitivitySlider").value = sens;
+      $("audioSensitivityVal").textContent = `${sens.toFixed(2)}x`;
+    }
   }
 
   // Custom colors
@@ -351,3 +353,77 @@ async function loadHotkeys() {
 }
 setTimeout(loadHotkeys, 1500);
 setInterval(loadHotkeys, 15000);
+
+// ---------------------------------------------------------------- Audio Reactive panel
+function cleanAudioName(name) {
+  return (name || "").replace(" [Loopback]", "");
+}
+
+function renderAudioPanel(s) {
+  const a = s.audio || {};
+  const pct = Math.round((a.energy || 0) * 100);
+  $("audioEnergyVal").textContent = `${pct}%`;
+  $("audioMeterFill").style.width = `${pct}%`;
+  $("audioMeterFill").classList.toggle("hot", pct >= 80);
+  $("audioBassFill").style.width = `${Math.round((a.bass || 0) * 100)}%`;
+  $("audioMidFill").style.width = `${Math.round((a.mid || 0) * 100)}%`;
+  $("audioHighFill").style.width = `${Math.round((a.high || 0) * 100)}%`;
+  const beat = a.beat || 0;
+  const dot = $("audioBeatDot");
+  dot.style.opacity = String(0.2 + 0.8 * beat);
+  dot.style.transform = `scale(${1 + 0.6 * beat})`;
+  $("audioDeviceName").textContent = cleanAudioName(a.device) || (a.available ? "Detecting..." : "Audio capture unavailable");
+  const reason = a.device_reason || "";
+  $("audioDeviceReason").textContent = reason && !reason.startsWith("Windows default") && reason !== "selected" ? `(${reason})` : "";
+  $("audioStatusHint").textContent = a.message || "";
+  const sel = $("audioDeviceSelect");
+  const want = String(s.audio_device ?? a.selection ?? "auto");
+  if (document.activeElement !== sel && sel.value !== want && [...sel.options].some((o) => o.value === want)) {
+    sel.value = want;
+  }
+}
+
+async function loadAudioDevices() {
+  const sel = $("audioDeviceSelect");
+  if (!sel) return;
+  try {
+    const res = await api("/api/audio/devices");
+    const current = String(state.current?.audio_device ?? res.selection ?? "auto");
+    const opts = [`<option value="auto">Auto (Windows Default${res.default_name ? ": " + cleanAudioName(res.default_name) : ""})</option>`];
+    for (const d of res.devices || []) {
+      opts.push(`<option value="${d.index}">${cleanAudioName(d.name)}${d.is_default ? " (default)" : ""}</option>`);
+    }
+    const html = opts.join("");
+    if (sel.dataset.html !== html && document.activeElement !== sel) {
+      sel.innerHTML = html;
+      sel.dataset.html = html;
+    }
+    if (document.activeElement !== sel && [...sel.options].some((o) => o.value === current)) sel.value = current;
+  } catch (e) {
+    console.error("Audio device list unavailable:", e);
+  }
+}
+
+function bindAudioControls() {
+  const sel = $("audioDeviceSelect");
+  if (sel) {
+    sel.addEventListener("change", () => updateMode({ audio_device: sel.value }));
+  }
+  const slider = $("audioSensitivitySlider");
+  if (slider) {
+    slider.addEventListener("pointerdown", () => { state.isDraggingSlider = true; });
+    slider.addEventListener("pointerup", () => { state.isDraggingSlider = false; });
+    slider.addEventListener("change", () => { state.isDraggingSlider = false; });
+    slider.addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("audioSensitivityVal").textContent = `${v.toFixed(2)}x`;
+      scheduleSliderUpdate({ audio_sensitivity: v });
+    });
+  }
+  document.querySelectorAll('.mode-card[data-mode="audio"]').forEach((el) => {
+    el.addEventListener("click", loadAudioDevices);
+  });
+  loadAudioDevices();
+  setInterval(loadAudioDevices, 10000);
+}
+bindAudioControls();

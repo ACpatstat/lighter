@@ -10,7 +10,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -137,6 +137,8 @@ class ModeUpdate(BaseModel):
     speed: Optional[float] = Field(default=None, ge=0.1, le=3.0)
     ambient_smoothing: Optional[float] = Field(default=None, ge=0.05, le=0.95)
     ambient_saturation: Optional[float] = Field(default=None, ge=1.0, le=2.5)
+    audio_device: Optional[Union[str, int]] = None
+    audio_sensitivity: Optional[float] = Field(default=None, ge=0.5, le=3.0)
 
 
 class DeviceToggle(BaseModel):
@@ -214,6 +216,11 @@ def launch_openrgb() -> Dict[str, Any]:
 def update_mode(body: ModeUpdate) -> Dict[str, Any]:
     payload = body.model_dump(exclude_none=True)
     return engine.update_settings(payload)
+
+
+@app.get("/api/audio/devices")
+def get_audio_devices() -> Dict[str, Any]:
+    return engine.audio.devices_info()
 
 
 @app.get("/api/hotkeys")
