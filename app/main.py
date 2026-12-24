@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import sys
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -38,14 +42,80 @@ engine = LightingEngine(bridge=bridge, telemetry=telemetry)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    bridge.connect(auto_launch=False)
+    bridge.connect(auto_launch=True)
+    bridge.start_watchdog()
     if engine.mode == "audio":
         engine.audio.start()
     engine.start()
+    start_syswatch_watcher()
     try:
         yield
     finally:
+        _syswatch_stop.set()
+        bridge.stop_watchdog()
         engine.stop()
+
+
+# ---------------------------------------------------------------------------
+# SysWatch v3 local alert watcher: polls latest-alert.json every 2 seconds and
+# flashes the lights on new critical/error/warning alerts. The previous theme
+# resumes automatically when the alert duration expires.
+# ---------------------------------------------------------------------------
+SYSWATCH_ALERT_PATH = Path(
+    os.environ.get("SYSWATCH_ALERT_FILE", r"C:\Users\donta\AI-Apps\syswatch\state\latest-alert.json")
+)
+_syswatch_stop = threading.Event()
+_syswatch_thread: Optional[threading.Thread] = None
+syswatch_status: Dict[str, Any] = {"running": False, "file": str(SYSWATCH_ALERT_PATH), "last_alert_id": None, "handled": 0}
+
+
+def _syswatch_loop() -> None:
+    seen_id: Optional[str] = None
+    first = True
+    syswatch_status["running"] = True
+    while not _syswatch_stop.is_set():
+        try:
+            if SYSWATCH_ALERT_PATH.exists():
+                try:
+                    data = json.loads(SYSWATCH_ALERT_PATH.read_text(encoding="utf-8-sig") or "{}")
+                except Exception:
+                    data = None  # mid-write; retry next poll
+                if isinstance(data, dict):
+                    alert_id = data.get("alert_id", data.get("id"))
+                    alert_id = None if alert_id is None else str(alert_id)
+                    if first:
+                        # Baseline: don't re-flash an alert that existed before Lighter started.
+                        seen_id = alert_id
+                        first = False
+                    elif alert_id is not None and alert_id != seen_id:
+                        seen_id = alert_id
+                        severity = str(data.get("severity", data.get("level", ""))).strip().lower()
+                        if severity in ("critical", "error", "warning"):
+                            level = "warning" if severity == "warning" else "critical"
+                            parts = [str(data.get(k)).strip() for k in ("title", "detail", "action") if data.get(k)]
+                            message = " - ".join(parts) or f"SysWatch {severity} alert"
+                            try:
+                                duration = float(data.get("duration", 10.0))
+                            except Exception:
+                                duration = 10.0
+                            engine.trigger_alert(level=level, message=message, duration=duration)
+                            syswatch_status["handled"] = int(syswatch_status["handled"]) + 1
+                    syswatch_status["last_alert_id"] = seen_id
+            else:
+                first = False
+        except Exception as exc:
+            syswatch_status["last_error"] = str(exc)
+        _syswatch_stop.wait(2.0)
+    syswatch_status["running"] = False
+
+
+def start_syswatch_watcher() -> None:
+    global _syswatch_thread
+    if _syswatch_thread and _syswatch_thread.is_alive():
+        return
+    _syswatch_stop.clear()
+    _syswatch_thread = threading.Thread(target=_syswatch_loop, name="LighterSysWatch", daemon=True)
+    _syswatch_thread.start()
 
 
 app = FastAPI(title="Lighter", version="1.0.0", lifespan=lifespan)
@@ -87,6 +157,7 @@ def health() -> Dict[str, Any]:
         "app": "Lighter",
         "version": "1.0.0",
         "openrgb": bridge.status(),
+        "syswatch_watcher": syswatch_status,
     }
 
 
