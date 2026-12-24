@@ -427,3 +427,224 @@ function bindAudioControls() {
   setInterval(loadAudioDevices, 10000);
 }
 bindAudioControls();
+
+// ==================================================================== Lighter v2
+function escHtml(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function renderV2State(s) {
+  const spatial = $("ambientSpatialToggle");
+  if (spatial && document.activeElement !== spatial) spatial.checked = s.ambient_spatial !== false;
+  const mon = $("ambientMonitorSelect");
+  if (mon && document.activeElement !== mon) mon.value = String(s.ambient_monitor ?? 0);
+  if (!state.isDraggingSlider && $("ambientVibrancySlider")) {
+    const v = Number(s.ambient_vibrancy ?? 1.5);
+    $("ambientVibrancySlider").value = v;
+    $("ambientVibrancyVal").textContent = v.toFixed(2) + "x";
+  }
+  const zones = s.ambient_zones || {};
+  document.querySelectorAll("#ambientZones span").forEach((el) => {
+    const c = zones[el.dataset.zone];
+    el.style.background = c || "rgba(255,255,255,0.08)";
+    el.title = el.dataset.zone + (c ? ": " + c : "");
+  });
+  document.querySelectorAll("#audioSplitPills .chip").forEach((el) => {
+    el.classList.toggle("active", (el.dataset.split === "true") === (s.audio_band_split !== false));
+  });
+}
+
+const _renderStateV1 = renderState;
+renderState = function (s) {
+  _renderStateV1(s);
+  try { renderV2State(s); } catch (e) { console.error(e); }
+};
+
+async function loadMonitors() {
+  const sel = $("ambientMonitorSelect");
+  if (!sel) return;
+  try {
+    const res = await api("/api/monitors");
+    const opts = (res.monitors || []).map((m) => '<option value="' + m.index + '">' + escHtml(m.index === 0 ? "All / Primary monitor" : m.label) + "</option>");
+    if (opts.length) sel.innerHTML = opts.join("");
+    sel.value = String(state.current?.ambient_monitor ?? 0);
+  } catch (e) { console.error("Monitor list unavailable", e); }
+}
+
+// ---- presets
+async function loadPresets() {
+  const wrap = $("presetChips");
+  if (!wrap) return;
+  try {
+    const res = await api("/api/presets");
+    const list = res.presets || [];
+    $("presetCount").textContent = String(list.length);
+    if (!list.length) {
+      wrap.innerHTML = '<div class="empty-state">No presets yet. Set up your lights, name it, and click Save Current.</div>';
+      return;
+    }
+    wrap.innerHTML = "";
+    for (const p of list) {
+      const chip = document.createElement("span");
+      chip.className = "preset-chip";
+      const detail = p.mode === "theme" ? (p.theme_id || "") + " / " + (p.style || "") : p.mode;
+      chip.innerHTML = '<button class="preset-apply" title="' + escHtml(detail) + '">' + escHtml(p.name) + '</button><button class="preset-del" title="Delete preset">&times;</button>';
+      chip.querySelector(".preset-apply").addEventListener("click", async () => {
+        await api("/api/presets/" + encodeURIComponent(p.name) + "/apply", { method: "POST" });
+        pollState();
+      });
+      chip.querySelector(".preset-del").addEventListener("click", async () => {
+        await api("/api/presets/" + encodeURIComponent(p.name), { method: "DELETE" });
+        loadPresets();
+      });
+      wrap.appendChild(chip);
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function savePreset() {
+  const name = $("presetName").value.trim();
+  if (!name) { $("presetName").focus(); return; }
+  await api("/api/presets", { method: "POST", body: JSON.stringify({ name }) });
+  $("presetName").value = "";
+  loadPresets();
+}
+
+// ---- auto profiles
+async function loadAutoProfiles() {
+  try {
+    const res = await api("/api/auto-profiles");
+    const t = $("autoProfilesToggle");
+    if (document.activeElement !== t) t.checked = !!res.enabled;
+    let status = res.enabled ? "On" : "Off";
+    if (res.enabled && !res.supported) status += " (only switches apps on Windows)";
+    if (res.current_exe) status += " - foreground: " + res.current_exe;
+    if (res.last_applied) status += " - last: " + res.last_applied.exe + " -> " + (res.last_applied.label || "");
+    $("autoProfilesStatus").textContent = status + ". Switches lighting based on the app in front.";
+    const ul = $("autoProfilesList");
+    ul.innerHTML = "";
+    for (const r of res.rules || []) {
+      const li = document.createElement("li");
+      li.innerHTML = '<span class="rule-exe">' + escHtml(r.exe) + '</span><span class="rule-label">' + escHtml(r.label || r.settings?.mode || "") + '</span><button class="rule-del" title="Remove rule">&times;</button>';
+      li.querySelector(".rule-del").addEventListener("click", async () => {
+        await api("/api/auto-profiles", { method: "POST", body: JSON.stringify({ remove: r.exe }) });
+        loadAutoProfiles();
+      });
+      ul.appendChild(li);
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function addRule() {
+  const exe = $("ruleExe").value.trim();
+  if (!exe) { $("ruleExe").focus(); return; }
+  const m = $("ruleMode").value;
+  const add = m === "clean_white"
+    ? { exe, label: "Clean White focus", settings: { mode: "theme", theme_id: "clean_white", style: "static", brightness: 80 } }
+    : { exe, mode: m };
+  await api("/api/auto-profiles", { method: "POST", body: JSON.stringify({ add }) });
+  $("ruleExe").value = "";
+  loadAutoProfiles();
+}
+
+// ---- external LEDs
+async function loadExternalLeds() {
+  const list = $("externalLedList");
+  try {
+    const res = await api("/api/external-leds");
+    const devs = res.devices || [];
+    if (!devs.length) {
+      list.innerHTML = '<div class="empty-state">No external strips added yet. Use Discover or add one by IP.</div>';
+      return;
+    }
+    list.innerHTML = "";
+    for (const d of devs) {
+      const row = document.createElement("div");
+      row.className = "device-chip" + (d.enabled ? "" : " disabled");
+      const online = d.online === true ? "ONLINE" : d.online === false ? "OFFLINE" : "SAVED";
+      row.innerHTML = '<div class="device-info"><div class="device-name">' + (d.kind === "govee" ? "🌈" : "💡") + " " + escHtml(d.name) + '</div><div class="device-meta">' + escHtml(d.kind.toUpperCase()) + " · " + escHtml(d.ip) + " · " + online + (d.enabled ? "" : " · OFF") + '</div></div><span class="ext-actions"><button class="btn btn-small ext-test">Test</button><button class="btn btn-small ext-del">&times;</button></span>';
+      row.querySelector(".device-info").addEventListener("click", async () => {
+        await api("/api/external-leds/" + d.id + "/toggle", { method: "POST" });
+        loadExternalLeds();
+      });
+      row.querySelector(".ext-test").addEventListener("click", async () => {
+        const r = await api("/api/external-leds/" + d.id + "/test", { method: "POST" });
+        row.querySelector(".device-meta").textContent += r.ok ? " · test OK" : " · test failed";
+      });
+      row.querySelector(".ext-del").addEventListener("click", async () => {
+        await api("/api/external-leds/" + d.id, { method: "DELETE" });
+        loadExternalLeds();
+      });
+      list.appendChild(row);
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function discoverExternalLeds() {
+  const btn = $("discoverLedsBtn");
+  btn.textContent = "Scanning...";
+  try {
+    const res = await api("/api/external-leds/discover", { method: "POST" });
+    const box = $("discoveredLeds");
+    const found = res.found || [];
+    if (!found.length) {
+      box.innerHTML = '<div class="hint">No strips found automatically. Add one by IP below.</div>';
+    } else {
+      box.innerHTML = "";
+      for (const f of found) {
+        const b = document.createElement("button");
+        b.className = "chip";
+        b.textContent = "+ " + f.name + " (" + f.ip + ")";
+        b.addEventListener("click", async () => {
+          await api("/api/external-leds", { method: "POST", body: JSON.stringify({ kind: f.kind, ip: f.ip, name: f.name }) });
+          loadExternalLeds();
+        });
+        box.appendChild(b);
+      }
+    }
+  } catch (e) { console.error(e); }
+  finally { btn.textContent = "Discover"; }
+}
+
+async function addExternalLed() {
+  const ip = $("extIp").value.trim();
+  if (!ip) { $("extIp").focus(); return; }
+  await api("/api/external-leds", { method: "POST", body: JSON.stringify({ kind: $("extKind").value, ip }) });
+  $("extIp").value = "";
+  loadExternalLeds();
+}
+
+function bindV2() {
+  $("ambientMonitorSelect")?.addEventListener("change", (e) => updateMode({ ambient_monitor: parseInt(e.target.value, 10) }));
+  $("ambientSpatialToggle")?.addEventListener("change", (e) => updateMode({ ambient_spatial: e.target.checked }));
+  const vib = $("ambientVibrancySlider");
+  if (vib) {
+    vib.addEventListener("pointerdown", () => { state.isDraggingSlider = true; });
+    vib.addEventListener("pointerup", () => { state.isDraggingSlider = false; });
+    vib.addEventListener("change", () => { state.isDraggingSlider = false; });
+    vib.addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("ambientVibrancyVal").textContent = v.toFixed(2) + "x";
+      scheduleSliderUpdate({ ambient_vibrancy: v });
+    });
+  }
+  document.querySelectorAll("#audioSplitPills .chip").forEach((el) => {
+    el.addEventListener("click", () => updateMode({ audio_band_split: el.dataset.split === "true" }));
+  });
+  $("savePresetBtn")?.addEventListener("click", savePreset);
+  $("presetName")?.addEventListener("keydown", (e) => { if (e.key === "Enter") savePreset(); });
+  $("autoProfilesToggle")?.addEventListener("change", async (e) => {
+    await api("/api/auto-profiles", { method: "POST", body: JSON.stringify({ enabled: e.target.checked }) });
+    loadAutoProfiles();
+  });
+  $("addRuleBtn")?.addEventListener("click", addRule);
+  $("discoverLedsBtn")?.addEventListener("click", discoverExternalLeds);
+  $("addExtBtn")?.addEventListener("click", addExternalLed);
+  loadMonitors();
+  loadPresets();
+  loadAutoProfiles();
+  loadExternalLeds();
+  setInterval(loadAutoProfiles, 5000);
+  setInterval(loadExternalLeds, 8000);
+}
+bindV2();

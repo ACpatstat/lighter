@@ -10,7 +10,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -23,14 +23,18 @@ if sys.stdout is None or sys.stderr is None:
         sys.stderr = _log_file
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .ambient import list_monitors
+from .app_profiles import AppProfileWatcher
 from .effects import LightingEngine
+from .external_leds import ExternalLEDBridge
 from .hotkeys import HotkeyManager
 from .openrgb_bridge import OpenRGBBridge
+from .presets import PresetStore
 from .telemetry import TelemetryReader
 from .themes import THEMES
 
@@ -40,6 +44,11 @@ bridge = OpenRGBBridge(host="127.0.0.1", port=6742)
 telemetry = TelemetryReader(cache_seconds=0.75)
 engine = LightingEngine(bridge=bridge, telemetry=telemetry)
 hotkeys = HotkeyManager(apply_settings=engine.update_settings, get_state=engine.get_state)
+STATE_DIR = PROJECT_ROOT / "state"
+presets = PresetStore(STATE_DIR)
+external_leds = ExternalLEDBridge(STATE_DIR)
+app_profiles = AppProfileWatcher(STATE_DIR, apply_settings=engine.update_settings)
+engine.frame_listeners.append(external_leds.push)
 
 
 @asynccontextmanager
@@ -51,9 +60,13 @@ async def lifespan(_app: FastAPI):
     engine.start()
     start_syswatch_watcher()
     hotkeys.start()
+    external_leds.start()
+    app_profiles.start()
     try:
         yield
     finally:
+        app_profiles.stop()
+        external_leds.stop()
         hotkeys.stop()
         _syswatch_stop.set()
         bridge.stop_watchdog()
@@ -137,8 +150,30 @@ class ModeUpdate(BaseModel):
     speed: Optional[float] = Field(default=None, ge=0.1, le=3.0)
     ambient_smoothing: Optional[float] = Field(default=None, ge=0.05, le=0.95)
     ambient_saturation: Optional[float] = Field(default=None, ge=1.0, le=2.5)
+    ambient_monitor: Optional[int] = Field(default=None, ge=0, le=16)
+    ambient_vibrancy: Optional[float] = Field(default=None, ge=1.0, le=2.5)
+    ambient_spatial: Optional[bool] = None
+    audio_band_split: Optional[bool] = None
     audio_device: Optional[Union[str, int]] = None
     audio_sensitivity: Optional[float] = Field(default=None, ge=0.5, le=3.0)
+
+
+class PresetSave(BaseModel):
+    name: str
+
+
+class AutoProfilesUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    rules: Optional[List[Dict[str, Any]]] = None
+    add: Optional[Dict[str, Any]] = None
+    remove: Optional[str] = None
+
+
+class ExternalLEDAdd(BaseModel):
+    kind: str = "wled"
+    ip: str
+    name: str = ""
+    protocol: str = "json"
 
 
 class DeviceToggle(BaseModel):
@@ -242,6 +277,90 @@ def post_alert(body: AlertRequest) -> Dict[str, Any]:
 @app.get("/api/alerts")
 def get_alerts() -> Dict[str, Any]:
     return {"alerts": engine.get_alerts()}
+
+
+# ------------------------------------------------------------------ v2: monitors
+@app.get("/api/monitors")
+def get_monitors() -> Dict[str, Any]:
+    return list_monitors()
+
+
+# ------------------------------------------------------------------ v2: presets
+@app.get("/api/presets")
+def get_presets() -> Dict[str, Any]:
+    return presets.list()
+
+
+@app.post("/api/presets")
+def save_preset(body: PresetSave) -> Dict[str, Any]:
+    try:
+        saved = presets.save_from_state(body.name, engine.get_state())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "preset": saved, **presets.list()}
+
+
+@app.post("/api/presets/{name}/apply")
+def apply_preset(name: str) -> Dict[str, Any]:
+    preset = presets.get(name)
+    if preset is None:
+        raise HTTPException(status_code=404, detail="Preset not found")
+    state = engine.update_settings(PresetStore.to_settings(preset))
+    return {"ok": True, "applied": name, "state": state}
+
+
+@app.delete("/api/presets/{name}")
+def delete_preset(name: str) -> Dict[str, Any]:
+    return {"ok": presets.delete(name), **presets.list()}
+
+
+# ------------------------------------------------------------------ v2: auto profiles
+@app.get("/api/auto-profiles")
+def get_auto_profiles() -> Dict[str, Any]:
+    return app_profiles.status()
+
+
+@app.post("/api/auto-profiles")
+def update_auto_profiles(body: AutoProfilesUpdate) -> Dict[str, Any]:
+    return app_profiles.update(body.model_dump(exclude_none=True))
+
+
+# ------------------------------------------------------------------ v2: external LEDs
+@app.get("/api/external-leds")
+def get_external_leds() -> Dict[str, Any]:
+    return external_leds.list()
+
+
+@app.post("/api/external-leds")
+def add_external_led(body: ExternalLEDAdd) -> Dict[str, Any]:
+    try:
+        dev = external_leds.add(body.kind, body.ip, body.name, body.protocol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "device": dev, **external_leds.list()}
+
+
+@app.post("/api/external-leds/discover")
+def discover_external_leds() -> Dict[str, Any]:
+    return external_leds.discover()
+
+
+@app.delete("/api/external-leds/{dev_id}")
+def delete_external_led(dev_id: str) -> Dict[str, Any]:
+    return {"ok": external_leds.remove(dev_id), **external_leds.list()}
+
+
+@app.post("/api/external-leds/{dev_id}/toggle")
+def toggle_external_led(dev_id: str) -> Dict[str, Any]:
+    dev = external_leds.toggle(dev_id)
+    if dev is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+    return {"ok": True, "device": dev, **external_leds.list()}
+
+
+@app.post("/api/external-leds/{dev_id}/test")
+def test_external_led(dev_id: str) -> Dict[str, Any]:
+    return external_leds.test(dev_id)
 
 
 def run() -> None:

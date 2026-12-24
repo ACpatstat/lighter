@@ -12,6 +12,7 @@ from typing import Any, Deque, Dict, List, Optional
 
 import numpy as np
 
+from .ambient import SpatialAmbient, device_zone_palette
 from .openrgb_bridge import OpenRGBBridge
 from .telemetry import TelemetryReader
 from .themes import (
@@ -39,6 +40,7 @@ except Exception:
     AUDIO_AVAILABLE = False
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
+STYLES = ("static", "breathing", "wave", "gradient", "aurora", "comet")
 
 ALERT_COLORS: Dict[str, RGB] = {
     "critical": (255, 30, 56),
@@ -495,6 +497,10 @@ class LightingEngine:
         self.ambient_saturation: float = 1.45
         self.audio_device: str = "auto"
         self.audio_sensitivity: float = 1.5
+        self.audio_band_split: bool = True
+        self.ambient_monitor: int = 0
+        self.ambient_vibrancy: float = 1.5
+        self.ambient_spatial: bool = True
 
         # Live runtime state
         self._preview_colors: List[str] = ["#FF2A85"] * 8
@@ -502,6 +508,9 @@ class LightingEngine:
         self._audio_level: float = 0.12
         self._audio_bands: Dict[str, float] = {"bass": 0.0, "mid": 0.0, "high": 0.0}
         self._audio_beat: float = 0.0
+        self.spatial = SpatialAmbient()
+        self._spatial_zones: Dict[str, str] = {}
+        self.frame_listeners: List[Any] = []
 
         # Alert override state
         self._alert_until: float = 0.0
@@ -540,6 +549,12 @@ class LightingEngine:
             self.ambient_saturation = max(1.0, min(2.5, float(data.get("ambient_saturation", self.ambient_saturation))))
             self.audio_device = str(data.get("audio_device", self.audio_device) or "auto")
             self.audio_sensitivity = max(0.5, min(3.0, float(data.get("audio_sensitivity", self.audio_sensitivity))))
+            self.audio_band_split = bool(data.get("audio_band_split", self.audio_band_split))
+            self.ambient_monitor = max(0, int(data.get("ambient_monitor", self.ambient_monitor)))
+            self.ambient_vibrancy = max(1.0, min(2.5, float(data.get("ambient_vibrancy", self.ambient_vibrancy))))
+            self.ambient_spatial = bool(data.get("ambient_spatial", self.ambient_spatial))
+            if self.style not in STYLES:
+                self.style = "wave"
             if isinstance(data.get("devices_enabled"), dict):
                 self.bridge.load_enabled_map(data["devices_enabled"])
         except Exception:
@@ -559,6 +574,10 @@ class LightingEngine:
                 "ambient_saturation": self.ambient_saturation,
                 "audio_device": self.audio_device,
                 "audio_sensitivity": self.audio_sensitivity,
+                "audio_band_split": self.audio_band_split,
+                "ambient_monitor": self.ambient_monitor,
+                "ambient_vibrancy": self.ambient_vibrancy,
+                "ambient_spatial": self.ambient_spatial,
                 "devices_enabled": self.bridge.get_enabled_map(),
             }
         try:
@@ -584,7 +603,7 @@ class LightingEngine:
                 if "speed" not in payload:
                     self.speed = float(theme.get("speed", 1.0))
 
-            if "style" in payload and payload["style"] in ("static", "breathing", "wave", "gradient"):
+            if "style" in payload and payload["style"] in STYLES:
                 self.style = payload["style"]
 
             if "color1" in payload or "color2" in payload:
@@ -615,6 +634,14 @@ class LightingEngine:
                 self.audio_sensitivity = max(0.5, min(3.0, float(payload["audio_sensitivity"])))
             if "audio_device" in payload or "audio_sensitivity" in payload:
                 self.audio.configure(selection=self.audio_device, sensitivity=self.audio_sensitivity)
+            if "audio_band_split" in payload:
+                self.audio_band_split = bool(payload["audio_band_split"])
+            if "ambient_monitor" in payload:
+                self.ambient_monitor = max(0, int(payload["ambient_monitor"]))
+            if "ambient_vibrancy" in payload:
+                self.ambient_vibrancy = max(1.0, min(2.5, float(payload["ambient_vibrancy"])))
+            if "ambient_spatial" in payload:
+                self.ambient_spatial = bool(payload["ambient_spatial"])
 
         self.save_config()
         return self.get_state()
@@ -657,6 +684,12 @@ class LightingEngine:
                 "ambient_saturation": self.ambient_saturation,
                 "audio_device": self.audio_device,
                 "audio_sensitivity": self.audio_sensitivity,
+                "audio_band_split": self.audio_band_split,
+                "ambient_monitor": self.ambient_monitor,
+                "ambient_vibrancy": self.ambient_vibrancy,
+                "ambient_spatial": self.ambient_spatial,
+                "ambient_zones": dict(self._spatial_zones),
+                "styles": list(STYLES),
                 "preview_colors": list(self._preview_colors),
                 "alert_active": alert_remaining > 0.0,
                 "alert_level": self._alert_level if alert_remaining > 0.0 else None,
@@ -690,10 +723,49 @@ class LightingEngine:
             pulse = 0.18 + 0.82 * (0.5 + 0.5 * math.sin(t * self.speed * 2.2))
             shift = (t * self.speed * 0.08) % 1.0
             return [scale_rgb(sample_palette(colors, (i / (n - 1) + shift) % 1.0), pulse) for i in range(n)]
+        if self.style == "aurora":
+            return self._aurora_palette(t, colors, n)
+        if self.style == "comet":
+            return self._comet_palette(t, colors, n)
         # wave
         cycle = colors + [colors[0]]
         shift = (t * self.speed * 0.32) % 1.0
         return [sample_palette(cycle, (i / n + shift) % 1.0) for i in range(n)]
+
+    def _aurora_stops(self, colors: List[RGB]) -> List[RGB]:
+        aurora = [(0, 255, 170), (0, 190, 255), (150, 70, 255)]
+        if self.use_custom_colors or len(colors) >= 3:
+            base = list(colors[:3])
+        else:
+            base = [colors[0], lerp_rgb(colors[0], colors[-1], 0.5), colors[-1]]
+        # Blend theme colors toward northern-lights hues so every theme gets a lush aurora.
+        return [lerp_rgb(b, a, 0.45) for b, a in zip(base, aurora)]
+
+    def _aurora_palette(self, t: float, colors: List[RGB], n: int, offset: float = 0.0) -> List[RGB]:
+        stops = self._aurora_stops(colors)
+        cycle = stops + [stops[0]]
+        drift = (t * self.speed * 0.07 + offset) % 1.0
+        out: List[RGB] = []
+        for i in range(n):
+            shimmer = 0.72 + 0.28 * (0.5 + 0.5 * math.sin(t * self.speed * 0.9 + i * 0.7 + offset * 6.0))
+            curtain = math.sin(t * self.speed * 0.35 + i * 0.45)
+            pos = (i / float(n) + drift + 0.08 * curtain) % 1.0
+            out.append(scale_rgb(sample_palette(cycle, pos), shimmer))
+        return out
+
+    def _comet_palette(self, t: float, colors: List[RGB], n: int, phase: float = 0.0) -> List[RGB]:
+        head_color = lerp_rgb(colors[-1], (255, 255, 255), 0.55)
+        tail_color = colors[0]
+        travel = (t * self.speed * 0.45 + phase) % 1.0
+        out: List[RGB] = []
+        for i in range(n):
+            x = i / float(max(1, n - 1))
+            d = (travel - x) % 1.0  # distance behind the comet head
+            glow = math.exp(-d * 5.5) if d < 0.6 else 0.0
+            base = scale_rgb(sample_palette(colors + [colors[0]], (x + t * 0.02) % 1.0), 0.07)
+            col = lerp_rgb(base, lerp_rgb(tail_color, head_color, min(1.0, glow * 1.2)), min(1.0, glow))
+            out.append(col)
+        return out
 
     def _boost_saturation(self, rgb: RGB, boost: float) -> RGB:
         r, g, b = rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0
@@ -707,7 +779,11 @@ class LightingEngine:
         if sct is None:
             return self._compute_theme_frame(time.monotonic())
         try:
-            monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+            mons = sct.monitors
+            sel = int(self.ambient_monitor)
+            if sel <= 0 or sel >= len(mons):
+                sel = 1 if len(mons) > 1 else 0
+            monitor = mons[sel]
             raw = sct.grab(monitor)
             arr = np.asarray(raw, dtype=np.uint8)
             # BGRA -> RGB and downsample fast via slicing
@@ -799,6 +875,85 @@ class LightingEngine:
             out.append(col)
         return out
 
+
+    # ------------------------------------------------------------ v2 helpers
+    @staticmethod
+    def _device_text(d: Dict[str, Any]) -> str:
+        return (str(d.get("type", "")) + " " + str(d.get("name", ""))).lower()
+
+    def _is_chassis(self, d: Dict[str, Any]) -> bool:
+        text = self._device_text(d)
+        return any(k in text for k in ("gpu", "motherboard", "dram", "cooler", "kraken", "nzxt", "ledstrip", "smart device"))
+
+    def _spatial_ambient(self, sct: Any) -> tuple:
+        """Return (preview frame, per-device palettes or None)."""
+        if not self.ambient_spatial:
+            return self._compute_ambient_frame(sct), None
+        res = self.spatial.capture(sct, self.ambient_monitor, self.ambient_vibrancy, self.ambient_smoothing)
+        if res is None:
+            return self._compute_ambient_frame(sct), None
+        z = res["zones"]
+        with self._lock:
+            self._spatial_zones = {k: rgb_to_hex(v) for k, v in z.items()}
+        preview = [z["left"], z["left"], z["center"], z["center"], z["right"], z["right"], z["accent"], z["accent"]]
+        per_dev: Dict[int, List[RGB]] = {}
+        for order, d in enumerate(self.bridge.list_devices()):
+            per_dev[int(d["id"])] = device_zone_palette(d, z, order)
+        return preview, per_dev
+
+    def _band_split_audio(self, frame: List[RGB], t: float) -> Optional[Dict[int, List[RGB]]]:
+        if not self.audio_band_split:
+            return None
+        colors = self._active_palette_rgb()
+        bass = self._audio_bands["bass"]
+        mid = self._audio_bands["mid"]
+        high = self._audio_bands["high"]
+        beat = self._audio_beat
+        n = 8
+        per_dev: Dict[int, List[RGB]] = {}
+        for d in self.bridge.list_devices():
+            pal: List[RGB] = []
+            if self._is_chassis(d):
+                # Chassis pulses with the bass: deep theme color swelling on kicks.
+                lvl = min(1.0, 0.08 + 0.92 * bass + 0.35 * beat)
+                base = colors[0]
+                punch = lerp_rgb(base, (255, 255, 255), 0.45 * beat)
+                pal = [scale_rgb(lerp_rgb(base, punch, i / (n - 1) * 0.5), lvl) for i in range(n)]
+            else:
+                # Peripherals shimmer with mids & highs.
+                shimmer_lvl = min(1.0, 0.10 + 0.55 * mid + 0.35 * high + 0.35 * beat)
+                shift = (t * (0.15 + 0.9 * high)) % 1.0
+                cycle = colors + [colors[0]]
+                for i in range(n):
+                    ripple = 0.5 + 0.5 * math.sin(i * 0.9 - t * (3.0 + 9.0 * high))
+                    c = sample_palette(cycle, (i / n + shift) % 1.0)
+                    c = lerp_rgb(c, colors[-1], 0.5 * high * ripple)
+                    pal.append(scale_rgb(c, min(1.0, shimmer_lvl * (0.8 + 0.2 * ripple))))
+            if beat > 0.05:
+                flash = scale_rgb(lerp_rgb(colors[-1], (255, 255, 255), 0.6), min(1.0, 0.5 + 0.5 * self._audio_level))
+                pal = [lerp_rgb(c, flash, min(0.75, beat * 0.75)) for c in pal]
+            per_dev[int(d["id"])] = pal
+        return per_dev
+
+    def _comet_devices(self, t: float) -> Optional[Dict[int, List[RGB]]]:
+        devices = self.bridge.list_devices()
+        if len(devices) < 2:
+            return None
+        colors = self._active_palette_rgb()
+        n = len(devices)
+        travel = (t * self.speed * 0.35) % 1.0
+        head = lerp_rgb(colors[-1], (255, 255, 255), 0.6)
+        per_dev: Dict[int, List[RGB]] = {}
+        for j, d in enumerate(devices):
+            x = j / float(n)
+            dist = (travel - x) % 1.0
+            glow = math.exp(-dist * 6.0) if dist < 0.7 else 0.0
+            base = scale_rgb(sample_palette(colors + [colors[0]], x), 0.08)
+            col = lerp_rgb(base, lerp_rgb(colors[0], head, glow), min(1.0, glow))
+            # small tail gradient across the device's own LEDs
+            per_dev[int(d["id"])] = [lerp_rgb(col, base, 0.35 * (i / 7.0) * (1.0 - glow)) for i in range(8)]
+        return per_dev
+
     def _loop(self) -> None:
         sct = None
         if MSS_AVAILABLE:
@@ -816,6 +971,7 @@ class LightingEngine:
                     alert_active = t0 < self._alert_until
                     alert_level = self._alert_level
 
+                device_palettes: Optional[Dict[int, List[RGB]]] = None
                 if alert_active:
                     base = ALERT_COLORS.get(alert_level, (56, 189, 248))
                     # Crisp 2.5 Hz alert pulse
@@ -823,16 +979,19 @@ class LightingEngine:
                     frame = [scale_rgb(base, flash)] * 8
                     eff_brightness = max(brightness, 90)
                 elif mode == "ambient":
-                    frame = self._compute_ambient_frame(sct)
+                    frame, device_palettes = self._spatial_ambient(sct)
                     eff_brightness = brightness
                 elif mode == "pc_status":
                     frame = self._compute_pc_status_frame(t0)
                     eff_brightness = brightness
                 elif mode == "audio":
                     frame = self._compute_audio_frame(t0)
+                    device_palettes = self._band_split_audio(frame, t0)
                     eff_brightness = brightness
                 else:
                     frame = self._compute_theme_frame(t0)
+                    if self.style == "comet":
+                        device_palettes = self._comet_devices(t0)
                     eff_brightness = brightness
 
                 # Update preview colors (reflecting brightness so UI matches hardware)
@@ -841,7 +1000,16 @@ class LightingEngine:
                 with self._lock:
                     self._preview_colors = preview
 
-                self.bridge.apply_palette(frame, brightness_pct=eff_brightness)
+                self.bridge.apply_palette(frame, brightness_pct=eff_brightness, device_palettes=device_palettes)
+
+                if self.frame_listeners:
+                    src = frame if frame else [(0, 0, 0)]
+                    avg = tuple(int(sum(c[k] for c in src) / len(src)) for k in range(3))
+                    for listener in list(self.frame_listeners):
+                        try:
+                            listener(avg, eff_brightness)
+                        except Exception:
+                            pass
 
                 # ~16 FPS (60 ms frame budget)
                 elapsed = time.monotonic() - t0

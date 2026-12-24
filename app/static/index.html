@@ -89,6 +89,8 @@
               <button class="chip" data-style="breathing">Breathing</button>
               <button class="chip active" data-style="wave">Wave</button>
               <button class="chip" data-style="gradient">Gradient</button>
+              <button class="chip" data-style="aurora">Aurora</button>
+              <button class="chip" data-style="comet">Comet</button>
             </div>
           </div>
           <div class="theme-grid" id="themeGrid"></div>
@@ -139,6 +141,23 @@
             <div class="ambient-controls hidden" id="ambientControls">
               <div class="slider-row">
                 <div class="slider-meta">
+                  <label for="ambientMonitorSelect">Monitor</label>
+                </div>
+                <select id="ambientMonitorSelect" class="audio-select">
+                  <option value="0">All / Primary monitor</option>
+                </select>
+              </div>
+              <label class="toggle-line"><input type="checkbox" id="ambientSpatialToggle" checked /> <span>Spatial zones (Left / Center / Right / Accent across devices)</span></label>
+              <div class="zone-swatches" id="ambientZones"><span data-zone="left"></span><span data-zone="center"></span><span data-zone="right"></span><span data-zone="accent"></span></div>
+              <div class="slider-row">
+                <div class="slider-meta">
+                  <label for="ambientVibrancySlider">Vibrancy</label>
+                  <strong id="ambientVibrancyVal">1.50x</strong>
+                </div>
+                <input type="range" id="ambientVibrancySlider" min="1.0" max="2.5" step="0.05" value="1.5" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-meta">
                   <label for="smoothingSlider">Ambient Smoothing</label>
                   <strong id="smoothingVal">35%</strong>
                 </div>
@@ -182,8 +201,26 @@
                 </div>
                 <input type="range" id="audioSensitivitySlider" min="0.5" max="3.0" step="0.1" value="1.5" />
               </div>
+              <div class="slider-row">
+                <div class="slider-meta"><span>Frequency Layout</span></div>
+                <div class="style-pills" id="audioSplitPills">
+                  <button class="chip" data-split="true">Band-Split</button>
+                  <button class="chip" data-split="false">Unified</button>
+                </div>
+                <span class="hint">Band-Split: PC chassis pulses with bass, peripherals shimmer with mids &amp; highs, beats flash everything.</span>
+              </div>
             </div>
           </div>
+        </section>
+
+        <!-- Saved Presets -->
+        <section class="card" id="presetsCard">
+          <div class="card-head"><h2>Saved Presets</h2><span class="mono-tag" id="presetCount">0</span></div>
+          <div class="inline-form">
+            <input type="text" id="presetName" maxlength="40" placeholder="Preset name (e.g. Movie Night)" />
+            <button class="btn btn-small" id="savePresetBtn">Save Current</button>
+          </div>
+          <div class="preset-chips" id="presetChips"><div class="empty-state">No presets yet. Set up your lights, name it, and click Save Current.</div></div>
         </section>
       </div>
 
@@ -231,6 +268,45 @@
             <li data-combo="Ctrl+Alt+N"><span class="keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>N</kbd></span><span class="hotkey-label">🎨 Next curated theme</span><span class="hk-dot"></span></li>
             <li data-combo="Ctrl+Alt+0"><span class="keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>0</kbd></span><span class="hotkey-label">🌑 Stealth Off</span><span class="hk-dot"></span></li>
           </ul>
+        </section>
+
+
+        <!-- Auto App / Game Profiles -->
+        <section class="card" id="autoProfilesCard">
+          <div class="card-head">
+            <h2>Auto App Profiles</h2>
+            <label class="switch"><input type="checkbox" id="autoProfilesToggle" /><span></span></label>
+          </div>
+          <p class="hint" id="autoProfilesStatus">Off. Turn on to switch lighting automatically based on the app in front.</p>
+          <ul class="rule-list" id="autoProfilesList"></ul>
+          <div class="inline-form">
+            <input type="text" id="ruleExe" placeholder="Game.exe" />
+            <select id="ruleMode" class="audio-select compact">
+              <option value="ambient">Ambient Screen Sync</option>
+              <option value="audio">Audio Reactive</option>
+              <option value="pc_status">Live PC Status</option>
+              <option value="clean_white">Clean White</option>
+            </select>
+            <button class="btn btn-small" id="addRuleBtn">Add</button>
+          </div>
+        </section>
+
+        <!-- External LEDs -->
+        <section class="card" id="externalLedsCard">
+          <div class="card-head">
+            <h2>External LEDs (WLED / Govee)</h2>
+            <button class="btn btn-small" id="discoverLedsBtn">Discover</button>
+          </div>
+          <div class="device-list" id="externalLedList"><div class="empty-state">No external strips added yet.</div></div>
+          <div class="discovered" id="discoveredLeds"></div>
+          <div class="inline-form">
+            <select id="extKind" class="audio-select compact">
+              <option value="wled">WLED</option>
+              <option value="govee">Govee</option>
+            </select>
+            <input type="text" id="extIp" placeholder="IP address (e.g. 192.168.1.50)" />
+            <button class="btn btn-small" id="addExtBtn">Add</button>
+          </div>
         </section>
 
         <!-- Beginner Quick Guide -->

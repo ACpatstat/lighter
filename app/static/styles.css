@@ -651,3 +651,32 @@ input[type="range"] {
   font-size: 0.84rem;
 }
 #audioMeterWrap .slider-row { margin-top: 10px; }
+
+/* Lighter v2 */
+.toggle-line { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--muted); margin: 8px 0; cursor: pointer; }
+.toggle-line input { accent-color: var(--accent); }
+.zone-swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 6px 0 10px; }
+.zone-swatches span { height: 14px; border-radius: 6px; background: rgba(255,255,255,0.08); transition: background 0.2s; }
+.inline-form { display: flex; gap: 6px; margin-top: 8px; }
+.inline-form input[type="text"] { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--border-hi); background: rgba(15, 23, 42, 0.85); color: var(--text); }
+.audio-select.compact { width: auto; flex: none; }
+.preset-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.preset-chip { display: inline-flex; align-items: stretch; border-radius: 999px; overflow: hidden; border: 1px solid var(--border-hi); }
+.preset-chip button { background: rgba(255,255,255,0.05); color: var(--text); border: 0; cursor: pointer; padding: 6px 12px; font-weight: 600; }
+.preset-chip .preset-del { padding: 6px 10px; color: var(--muted); border-left: 1px solid var(--border-hi); }
+.preset-chip .preset-apply:hover { background: rgba(255,255,255,0.12); }
+.preset-chip .preset-del:hover { color: #f87171; }
+.rule-list { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
+.rule-list li { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; padding: 5px 8px; border-radius: 8px; background: rgba(255,255,255,0.04); }
+.rule-exe { flex: 1; font-family: ui-monospace, Consolas, monospace; }
+.rule-label { color: var(--muted); }
+.rule-del { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 1rem; }
+.rule-del:hover { color: #f87171; }
+.switch { position: relative; display: inline-block; width: 40px; height: 22px; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch span { position: absolute; inset: 0; border-radius: 999px; background: rgba(255,255,255,0.14); cursor: pointer; transition: background 0.2s; }
+.switch span::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px; border-radius: 50%; background: #fff; transition: transform 0.2s; }
+.switch input:checked + span { background: var(--ok, #10b981); }
+.switch input:checked + span::before { transform: translateX(18px); }
+.discovered { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ext-actions { display: inline-flex; gap: 4px; }

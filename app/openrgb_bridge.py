@@ -370,7 +370,8 @@ class OpenRGBBridge:
                     pass
 
     # ------------------------------------------------------------------ colors
-    def apply_palette(self, palette: List[RGB], brightness_pct: int = 100) -> None:
+    def apply_palette(self, palette: List[RGB], brightness_pct: int = 100,
+                      device_palettes: Optional[Dict[int, List[RGB]]] = None) -> None:
         """Apply a list of RGB colors across all enabled OpenRGB devices."""
         if not palette:
             return
@@ -382,7 +383,8 @@ class OpenRGBBridge:
                 return
             now = time.monotonic()
             devices = self._devices_unlocked()
-            sig = (tuple(scaled), len(devices), tuple(sorted(self._enabled_map.items())))
+            sig = (tuple(scaled), len(devices), tuple(sorted(self._enabled_map.items())),
+                   tuple(sorted((k, tuple(v)) for k, v in device_palettes.items())) if device_palettes else None)
             since = now - self._last_send_t
             if sig == self._last_frame_sig:
                 if since < STATIC_REFRESH_S:
@@ -404,18 +406,23 @@ class OpenRGBBridge:
                 try:
                     leds = getattr(dev, "leds", []) or []
                     n_leds = len(leds)
-                    if n_leds == 1 or len(scaled) == 1:
-                        c = scaled[idx % len(scaled)]
+                    dev_scaled = scaled
+                    per_device = False
+                    if device_palettes and idx in device_palettes and device_palettes[idx]:
+                        dev_scaled = [tuple(scale_rgb(c, scale)) for c in device_palettes[idx]]
+                        per_device = True
+                    if n_leds == 1 or len(dev_scaled) == 1:
+                        c = dev_scaled[0] if per_device else dev_scaled[idx % len(dev_scaled)]
                         dev.set_color(RGBColor(c[0], c[1], c[2]), fast=True)
                     else:
                         led_colors = []
-                        p_len = len(scaled)
+                        p_len = len(dev_scaled)
                         for i in range(n_leds):
                             pos = (i / max(1, n_leds - 1)) * (p_len - 1)
                             lo = int(pos)
                             hi = min(p_len - 1, lo + 1)
                             frac = pos - lo
-                            c0, c1 = scaled[lo], scaled[hi]
+                            c0, c1 = dev_scaled[lo], dev_scaled[hi]
                             r = int(round(c0[0] + (c1[0] - c0[0]) * frac))
                             g = int(round(c0[1] + (c1[1] - c0[1]) * frac))
                             b = int(round(c0[2] + (c1[2] - c0[2]) * frac))
