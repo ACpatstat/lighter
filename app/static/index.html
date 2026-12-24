@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lighter — Unified RGB Control</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="bg-glow" id="bgGlow"></div>
+  <div class="shell">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" id="brandMark"></div>
+        <div>
+          <h1>Lighter</h1>
+          <p class="subtitle">Unified Keyboard &amp; PC Lighting</p>
+        </div>
+      </div>
+      <div class="header-pills">
+        <div class="pill" id="cpuPill">CPU <strong>--%</strong></div>
+        <div class="pill" id="gpuPill">GPU <strong>--°C</strong></div>
+        <button class="pill pill-status" id="openrgbPill" title="Click to rescan or launch OpenRGB">
+          <span class="dot" id="openrgbDot"></span>
+          <span id="openrgbText">Connecting...</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Live RGB Preview Bar -->
+    <section class="card preview-card">
+      <div class="preview-header">
+        <div class="preview-title">
+          <span class="badge" id="activeModeBadge">THEMES</span>
+          <span id="activeSummary">Cyberpunk Neon · Wave</span>
+        </div>
+        <div class="preview-actions">
+          <button class="btn btn-alert" id="testAlertBtn">⚡ Test Alert Flash</button>
+        </div>
+      </div>
+      <div class="led-bar-wrap">
+        <div class="led-bar" id="ledBar"></div>
+        <div class="led-segments" id="ledSegments">
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+        </div>
+      </div>
+      <div class="alert-banner hidden" id="alertBanner">
+        <span id="alertBannerText">Alert active</span>
+        <span id="alertBannerTimer"></span>
+      </div>
+    </section>
+
+    <!-- Big Mode Selector -->
+    <section class="mode-grid" id="modeGrid">
+      <button class="mode-card active" data-mode="theme">
+        <div class="mode-icon">🎨</div>
+        <div class="mode-name">Themes &amp; Presets</div>
+        <div class="mode-desc">Curated palettes &amp; custom 2-color effects</div>
+      </button>
+      <button class="mode-card" data-mode="ambient">
+        <div class="mode-icon">🖥️</div>
+        <div class="mode-name">Ambient Screen Sync</div>
+        <div class="mode-desc">Matches your primary monitor live at ~16 FPS</div>
+      </button>
+      <button class="mode-card" data-mode="pc_status">
+        <div class="mode-icon">🌡️</div>
+        <div class="mode-name">Live PC Status</div>
+        <div class="mode-desc">Cyan → Emerald → Amber → Crimson by temp</div>
+      </button>
+      <button class="mode-card" data-mode="audio">
+        <div class="mode-icon">🎵</div>
+        <div class="mode-name">Audio Reactive</div>
+        <div class="mode-desc">Pulses with system music via WASAPI loopback</div>
+      </button>
+    </section>
+
+    <!-- Main 2-Column Workspace -->
+    <div class="workspace">
+      <!-- Left Column: Themes & Controls -->
+      <div class="col-main">
+        <!-- Themes Card -->
+        <section class="card" id="themesPanel">
+          <div class="card-head">
+            <h2>Curated Themes</h2>
+            <div class="style-pills" id="stylePills">
+              <button class="chip" data-style="static">Static</button>
+              <button class="chip" data-style="breathing">Breathing</button>
+              <button class="chip active" data-style="wave">Wave</button>
+              <button class="chip" data-style="gradient">Gradient</button>
+            </div>
+          </div>
+          <div class="theme-grid" id="themeGrid"></div>
+
+          <div class="divider"></div>
+          <div class="custom-row">
+            <div class="custom-label">
+              <strong>Custom 2-Color Mix</strong>
+              <span>Pick any two colors to override the preset</span>
+            </div>
+            <div class="color-pickers">
+              <label class="color-box">
+                <input type="color" id="color1" value="#FF2A85" />
+                <span id="color1Hex">#FF2A85</span>
+              </label>
+              <label class="color-box">
+                <input type="color" id="color2" value="#00F0FF" />
+                <span id="color2Hex">#00F0FF</span>
+              </label>
+              <button class="btn btn-secondary" id="applyCustomBtn">Apply Custom</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Master Sliders Card -->
+        <section class="card">
+          <div class="card-head">
+            <h2>Master Controls</h2>
+            <span class="hint" id="audioStatusHint"></span>
+          </div>
+          <div class="sliders">
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="brightnessSlider">Master Brightness</label>
+                <strong id="brightnessVal">85%</strong>
+              </div>
+              <input type="range" id="brightnessSlider" min="0" max="100" step="1" value="85" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-meta">
+                <label for="speedSlider">Animation Speed</label>
+                <strong id="speedVal">1.0x</strong>
+              </div>
+              <input type="range" id="speedSlider" min="0.1" max="3.0" step="0.1" value="1.0" />
+            </div>
+
+            <div class="ambient-controls hidden" id="ambientControls">
+              <div class="slider-row">
+                <div class="slider-meta">
+                  <label for="smoothingSlider">Ambient Smoothing</label>
+                  <strong id="smoothingVal">35%</strong>
+                </div>
+                <input type="range" id="smoothingSlider" min="0.05" max="0.90" step="0.05" value="0.35" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-meta">
+                  <label for="saturationSlider">Color Saturation Boost</label>
+                  <strong id="saturationVal">1.45x</strong>
+                </div>
+                <input type="range" id="saturationSlider" min="1.0" max="2.5" step="0.05" value="1.45" />
+              </div>
+            </div>
+
+            <div class="audio-meter-wrap hidden" id="audioMeterWrap">
+              <div class="slider-meta">
+                <span>Live Audio Energy</span>
+                <strong id="audioEnergyVal">0%</strong>
+              </div>
+              <div class="audio-meter"><div class="audio-meter-fill" id="audioMeterFill"></div></div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column: Devices, Alerts & Quick Guide -->
+      <div class="col-side">
+        <!-- Synced Devices -->
+        <section class="card">
+          <div class="card-head">
+            <h2>Synced Devices</h2>
+            <button class="btn btn-small" id="rescanBtn">↻ Rescan</button>
+          </div>
+          <div class="device-list" id="deviceList">
+            <div class="empty-state">Scanning OpenRGB devices...</div>
+          </div>
+        </section>
+
+        <!-- Alert Hook & Log -->
+        <section class="card">
+          <div class="card-head">
+            <h2>Alert Hook</h2>
+            <span class="mono-tag">POST /api/alert</span>
+          </div>
+          <div class="alert-test-row">
+            <button class="chip chip-info" data-alert="info">Info</button>
+            <button class="chip chip-warn" data-alert="warning">Warning</button>
+            <button class="chip chip-crit" data-alert="critical">Critical</button>
+          </div>
+          <div class="alert-log" id="alertLog">
+            <div class="empty-state">No alerts yet. External apps like SysWatch v2 can flash your lights anytime.</div>
+          </div>
+        </section>
+
+        <!-- Beginner Quick Guide -->
+        <section class="card guide-card">
+          <details>
+            <summary><strong>Quick Guide</strong> — How Lighter Works</summary>
+            <div class="guide-body">
+              <p><strong>1. One Engine, Zero Bloat:</strong> Lighter talks directly to OpenRGB on your PC (<code>127.0.0.1:6742</code>) so your keyboards, headset stand, motherboard, GPU, and NZXT fans stay perfectly synced without Synapse or Armoury Crate.</p>
+              <p><strong>2. Toggle Any Device:</strong> Click any device chip above to turn it on or off independently.</p>
+              <p><strong>3. Preview Mode:</strong> If OpenRGB shows 0 devices after a fresh cleanup, reboot once or click <em>Rescan</em>—Lighter stays working in Preview Mode in the meantime.</p>
+              <p><strong>4. Alert Hook:</strong> Any script (like SysWatch v2) can flash your desk with:<br/>
+              <code>POST http://127.0.0.1:8742/api/alert</code><br/>
+              <code>{"level":"critical","message":"GPU hot!","duration":6}</code></p>
+            </div>
+          </details>
+        </section>
+      </div>
+    </div>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

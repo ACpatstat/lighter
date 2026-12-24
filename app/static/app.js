@@ -1,0 +1,331 @@
+const state = {
+  themes: [],
+  current: null,
+  sliderTimer: null,
+  isDraggingSlider: false,
+};
+
+const $ = (id) => document.getElementById(id);
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function deviceIcon(type) {
+  const t = (type || "").toLowerCase();
+  if (t.includes("keyboard")) return "⌨️";
+  if (t.includes("mouse")) return "🖱️";
+  if (t.includes("headset")) return "🎧";
+  if (t.includes("motherboard")) return "🧩";
+  if (t.includes("gpu")) return "🎮";
+  if (t.includes("dram")) return "⚡";
+  if (t.includes("cooler") || t.includes("ledstrip")) return "🌀";
+  return "💡";
+}
+
+function renderThemes() {
+  const grid = $("themeGrid");
+  grid.innerHTML = "";
+  const activeId = state.current?.theme_id;
+  const usingCustom = state.current?.use_custom_colors;
+
+  for (const t of state.themes) {
+    const btn = document.createElement("button");
+    btn.className = "theme-card" + (!usingCustom && activeId === t.id ? " active" : "");
+    const grad = t.colors.length > 1
+      ? `linear-gradient(90deg, ${t.colors.join(", ")})`
+      : t.colors[0];
+    btn.innerHTML = `
+      <div class="theme-swatch" style="background: ${grad}"></div>
+      <div class="theme-name">${t.name}</div>
+      <div class="theme-sub">${t.subtitle}</div>
+    `;
+    btn.addEventListener("click", () => {
+      updateMode({ mode: "theme", theme_id: t.id, use_custom_colors: false });
+    });
+    grid.appendChild(btn);
+  }
+}
+
+function renderDevices(devices, openrgb) {
+  const list = $("deviceList");
+  if (!devices || devices.length === 0) {
+    const msg = openrgb?.connected
+      ? "OpenRGB is connected, but 0 RGB devices were detected yet. Try Rescan or reboot once after removing vendor RGB apps."
+      : "Running in Preview Mode (OpenRGB server not connected yet). Click the status pill or Rescan to launch OpenRGB.";
+    list.innerHTML = `<div class="empty-state">${msg}</div>`;
+    return;
+  }
+
+  list.innerHTML = "";
+  for (const d of devices) {
+    const row = document.createElement("div");
+    row.className = "device-chip" + (d.enabled ? "" : " disabled");
+    row.innerHTML = `
+      <div class="device-info">
+        <div class="device-name">${deviceIcon(d.type)} ${d.name}</div>
+        <div class="device-meta">${d.type} · ${d.led_count} LEDs</div>
+      </div>
+      <span class="toggle-pill">${d.enabled ? "SYNCED" : "OFF"}</span>
+    `;
+    row.addEventListener("click", async () => {
+      try {
+        await api(`/api/devices/${d.id}/toggle`, {
+          method: "POST",
+          body: JSON.stringify({ enabled: !d.enabled }),
+        });
+        pollState();
+      } catch (e) {
+        console.error(e);
+      }
+    });
+    list.appendChild(row);
+  }
+}
+
+function renderAlerts(alerts) {
+  const log = $("alertLog");
+  if (!alerts || alerts.length === 0) {
+    log.innerHTML = `<div class="empty-state">No alerts yet. External apps like SysWatch v2 can flash your lights anytime.</div>`;
+    return;
+  }
+  log.innerHTML = "";
+  for (const a of alerts.slice(0, 10)) {
+    const item = document.createElement("div");
+    item.className = `alert-item ${a.level}`;
+    item.innerHTML = `
+      <span><strong>${a.level.toUpperCase()}</strong>: ${a.message}</span>
+      <span class="alert-time">${a.timestamp}</span>
+    `;
+    log.appendChild(item);
+  }
+}
+
+function renderState(s) {
+  state.current = s;
+
+  // Live preview LED bar
+  const colors = s.preview_colors && s.preview_colors.length ? s.preview_colors : ["#FF2A85", "#00F0FF"];
+  const grad = `linear-gradient(90deg, ${colors.join(", ")})`;
+  $("ledBar").style.background = grad;
+  $("ledBar").style.boxShadow = `0 0 28px ${colors[0]}55`;
+  $("brandMark").style.background = `linear-gradient(135deg, ${colors[0]}, ${colors[colors.length - 1]})`;
+
+  // Active mode badge & summary
+  const modeLabels = {
+    theme: "THEMES",
+    ambient: "AMBIENT SYNC",
+    pc_status: "LIVE PC STATUS",
+    audio: "AUDIO REACTIVE",
+  };
+  $("activeModeBadge").textContent = s.alert_active ? "ALERT FLASH" : (modeLabels[s.mode] || s.mode.toUpperCase());
+
+  if (s.mode === "theme") {
+    const themeObj = state.themes.find((t) => t.id === s.theme_id);
+    const label = s.use_custom_colors ? "Custom 2-Color" : (themeObj?.name || s.theme_id);
+    $("activeSummary").textContent = `${label} · ${s.style.charAt(0).toUpperCase() + s.style.slice(1)}`;
+  } else if (s.mode === "ambient") {
+    $("activeSummary").textContent = "Matching primary display live";
+  } else if (s.mode === "pc_status") {
+    $("activeSummary").textContent = `Thermal status: ${s.telemetry?.status_label || "Cool"}`;
+  } else {
+    $("activeSummary").textContent = s.audio?.message || "WASAPI Audio Reactive";
+  }
+
+  // Alert banner
+  const banner = $("alertBanner");
+  if (s.alert_active) {
+    banner.classList.remove("hidden");
+    $("alertBannerText").textContent = `⚡ ${(s.alert_level || "info").toUpperCase()}: ${s.alert_message || ""}`;
+    $("alertBannerTimer").textContent = `${s.alert_remaining_s}s left`;
+  } else {
+    banner.classList.add("hidden");
+  }
+
+  // Mode cards
+  document.querySelectorAll(".mode-card").forEach((el) => {
+    el.classList.toggle("active", el.dataset.mode === s.mode);
+  });
+
+  // Style chips
+  document.querySelectorAll("#stylePills .chip").forEach((el) => {
+    el.classList.toggle("active", el.dataset.style === s.style);
+  });
+
+  // Ambient & Audio panels
+  $("ambientControls").classList.toggle("hidden", s.mode !== "ambient");
+  $("audioMeterWrap").classList.toggle("hidden", s.mode !== "audio");
+  if (s.mode === "audio") {
+    const pct = Math.round((s.audio?.energy || 0) * 100);
+    $("audioEnergyVal").textContent = `${pct}%`;
+    $("audioMeterFill").style.width = `${pct}%`;
+    $("audioStatusHint").textContent = s.audio?.message || "";
+  } else {
+    $("audioStatusHint").textContent = "";
+  }
+
+  // Sliders (don't fight the user while dragging)
+  if (!state.isDraggingSlider) {
+    $("brightnessSlider").value = s.brightness;
+    $("brightnessVal").textContent = `${s.brightness}%`;
+    $("speedSlider").value = s.speed;
+    $("speedVal").textContent = `${Number(s.speed).toFixed(1)}x`;
+    $("smoothingSlider").value = s.ambient_smoothing;
+    $("smoothingVal").textContent = `${Math.round(s.ambient_smoothing * 100)}%`;
+    $("saturationSlider").value = s.ambient_saturation;
+    $("saturationVal").textContent = `${Number(s.ambient_saturation).toFixed(2)}x`;
+  }
+
+  // Custom colors
+  if (s.custom_colors && s.custom_colors.length >= 2) {
+    if (document.activeElement !== $("color1")) $("color1").value = s.custom_colors[0];
+    if (document.activeElement !== $("color2")) $("color2").value = s.custom_colors[1];
+    $("color1Hex").textContent = s.custom_colors[0].toUpperCase();
+    $("color2Hex").textContent = s.custom_colors[1].toUpperCase();
+  }
+
+  // Telemetry pills
+  const tel = s.telemetry || {};
+  $("cpuPill").innerHTML = `CPU <strong>${tel.cpu_pct ?? "--"}%</strong>`;
+  if (tel.gpu_available && tel.gpu_temp_c != null) {
+    $("gpuPill").innerHTML = `GPU <strong>${Math.round(tel.gpu_temp_c)}°C · ${Math.round(tel.gpu_util_pct ?? 0)}%</strong>`;
+  } else {
+    $("gpuPill").innerHTML = `RAM <strong>${tel.ram_pct ?? "--"}%</strong>`;
+  }
+
+  // OpenRGB status pill
+  const orgb = s.openrgb || {};
+  const dot = $("openrgbDot");
+  if (orgb.connected && orgb.device_count > 0) {
+    dot.className = "dot ok";
+    $("openrgbText").textContent = `OpenRGB · ${orgb.device_count} synced`;
+  } else if (orgb.connected) {
+    dot.className = "dot warn";
+    $("openrgbText").textContent = "OpenRGB · 0 devices";
+  } else {
+    dot.className = "dot warn";
+    $("openrgbText").textContent = "Preview Mode";
+  }
+
+  renderThemes();
+  renderDevices(s.devices, orgb);
+  renderAlerts(s.alerts);
+}
+
+async function updateMode(payload) {
+  try {
+    const next = await api("/api/mode", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    renderState(next);
+  } catch (e) {
+    console.error("Failed to update mode:", e);
+  }
+}
+
+function scheduleSliderUpdate(payload) {
+  clearTimeout(state.sliderTimer);
+  state.sliderTimer = setTimeout(() => updateMode(payload), 60);
+}
+
+async function pollState() {
+  try {
+    const s = await api("/api/state");
+    renderState(s);
+  } catch (e) {
+    console.error("Poll error:", e);
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll(".mode-card").forEach((el) => {
+    el.addEventListener("click", () => updateMode({ mode: el.dataset.mode }));
+  });
+
+  document.querySelectorAll("#stylePills .chip").forEach((el) => {
+    el.addEventListener("click", () => updateMode({ mode: "theme", style: el.dataset.style }));
+  });
+
+  $("color1").addEventListener("input", (e) => {
+    $("color1Hex").textContent = e.target.value.toUpperCase();
+  });
+  $("color2").addEventListener("input", (e) => {
+    $("color2Hex").textContent = e.target.value.toUpperCase();
+  });
+  $("applyCustomBtn").addEventListener("click", () => {
+    updateMode({
+      mode: "theme",
+      color1: $("color1").value,
+      color2: $("color2").value,
+      use_custom_colors: true,
+    });
+  });
+
+  const bindRange = (id, labelId, fmt, key, parse) => {
+    const el = $(id);
+    el.addEventListener("pointerdown", () => { state.isDraggingSlider = true; });
+    el.addEventListener("pointerup", () => { state.isDraggingSlider = false; });
+    el.addEventListener("change", () => { state.isDraggingSlider = false; });
+    el.addEventListener("input", (e) => {
+      const val = parse(e.target.value);
+      $(labelId).textContent = fmt(val);
+      scheduleSliderUpdate({ [key]: val });
+    });
+  };
+
+  bindRange("brightnessSlider", "brightnessVal", (v) => `${v}%`, "brightness", (v) => parseInt(v, 10));
+  bindRange("speedSlider", "speedVal", (v) => `${v.toFixed(1)}x`, "speed", parseFloat);
+  bindRange("smoothingSlider", "smoothingVal", (v) => `${Math.round(v * 100)}%`, "ambient_smoothing", parseFloat);
+  bindRange("saturationSlider", "saturationVal", (v) => `${v.toFixed(2)}x`, "ambient_saturation", parseFloat);
+
+  const rescan = async () => {
+    $("rescanBtn").textContent = "Scanning...";
+    try {
+      await api("/api/devices/rescan", { method: "POST" });
+      await pollState();
+    } finally {
+      $("rescanBtn").textContent = "↻ Rescan";
+    }
+  };
+  $("rescanBtn").addEventListener("click", rescan);
+  $("openrgbPill").addEventListener("click", rescan);
+
+  $("testAlertBtn").addEventListener("click", async () => {
+    await api("/api/alert", {
+      method: "POST",
+      body: JSON.stringify({ level: "critical", message: "Test alert flash from Lighter UI", duration: 5 }),
+    });
+    pollState();
+  });
+
+  document.querySelectorAll("[data-alert]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const level = btn.dataset.alert;
+      await api("/api/alert", {
+        method: "POST",
+        body: JSON.stringify({ level, message: `Manual ${level} test alert`, duration: 4 }),
+      });
+      pollState();
+    });
+  });
+}
+
+async function init() {
+  bindEvents();
+  try {
+    const res = await api("/api/themes");
+    state.themes = res.themes || [];
+  } catch (e) {
+    console.error("Could not load themes:", e);
+  }
+  await pollState();
+  setInterval(pollState, 350);
+}
+
+init();
