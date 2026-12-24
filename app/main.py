@@ -1,4 +1,4 @@
-"""Lighter FastAPI server — strictly bound to 127.0.0.1:8742."""
+"""Lighter FastAPI server — bound to 127.0.0.1:8742 plus this PC's Tailscale IP:8742 only (never 0.0.0.0 / LAN)."""
 
 from __future__ import annotations
 
@@ -219,7 +219,16 @@ def health() -> Dict[str, Any]:
 
 @app.get("/api/state")
 def get_state() -> Dict[str, Any]:
-    return engine.get_state()
+    state = dict(engine.get_state())
+    try:
+        from .remote_bind import get_remote_status
+
+        remote = get_remote_status()
+    except Exception:
+        remote = {"local_url": "http://127.0.0.1:8742", "tailscale_url": None, "tailscale_bound": False}
+    state["tailscale_url"] = remote.get("tailscale_url")
+    state["remote"] = remote
+    return state
 
 
 @app.get("/api/themes")
@@ -506,7 +515,9 @@ def run() -> None:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
     )
-    uvicorn.run(app, host="127.0.0.1", port=8742, log_config=None)
+    from .remote_bind import serve
+
+    serve()
 
 
 if __name__ == "__main__":
