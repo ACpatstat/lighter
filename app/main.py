@@ -99,8 +99,11 @@ def _syswatch_loop() -> None:
                 except Exception:
                     data = None  # mid-write; retry next poll
                 if isinstance(data, dict):
+                    prev = syswatch_status.get("file_alert")
+                    if not isinstance(prev, dict) or prev != data:
+                        # Only stamp "seen" time when the file content actually changes.
+                        syswatch_status["file_alert_seen_epoch"] = time.time()
                     syswatch_status["file_alert"] = dict(data)
-                    syswatch_status["file_alert_seen_epoch"] = time.time()
                     alert_id = data.get("alert_id", data.get("id"))
                     alert_id = None if alert_id is None else str(alert_id)
                     if first:
@@ -417,6 +420,13 @@ def _normalize_file_alert(data: Dict[str, Any]) -> Dict[str, Any]:
         except Exception:
             pass
     timestamp = data.get("timestamp", data.get("time", data.get("created_at")))
+    if epoch is None and isinstance(timestamp, str):
+        try:
+            from datetime import datetime
+
+            epoch = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
+        except Exception:
+            epoch = None
     if timestamp is None and epoch is not None:
         timestamp = time.strftime("%I:%M:%S %p", time.localtime(epoch))
     return {
