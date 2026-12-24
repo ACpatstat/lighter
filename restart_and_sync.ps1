@@ -67,7 +67,7 @@ try {
 $RegScript = "C:\Users\donta\AI-Apps\register-app.ps1"
 if (Test-Path $RegScript) {
     try {
-        & $RegScript -Id "openrgb-lighting" -Name "Lighter" -Status "ready" -Path $AppDir -Url "http://127.0.0.1:8742" 2>$null
+        & $RegScript -Id "openrgb-lighting" -Name "Lighter (OpenRGB Studio)" -Type "url" -Root $AppDir -Url "http://127.0.0.1:8742/" -Status "ready" 2>$null
         Write-Host "Updated Master Local AI Apps Hub entry."
     } catch {
         Write-Host "Hub registration skipped: $_"

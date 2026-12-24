@@ -46,7 +46,7 @@ HOTKEY_DEFS: List[Dict[str, Any]] = [
      "label": "Live PC Status (CPU/GPU temps)"},
     {"id": 4, "combo": "Ctrl+Alt+4", "key": "4", "vk": 0x34, "action": "christmas_eve",
      "label": "Christmas Eve bright wave"},
-    {"id": 5, "combo": "Ctrl+Alt+6", "key": "5", "vk": 0x36, "action": "next_theme",
+    {"id": 5, "combo": "Ctrl+Alt+N", "key": "N", "vk": 0x4E, "action": "next_theme",
      "label": "Next curated theme"},
     {"id": 6, "combo": "Ctrl+Alt+0", "key": "0", "vk": 0x30, "action": "stealth_off",
      "label": "Stealth Off (all lights blackout)"},
