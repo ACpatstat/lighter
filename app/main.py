@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .ambient import list_monitors
+from . import autostart
 from .app_profiles import AppProfileWatcher
 from .effects import LightingEngine
 from .external_leds import ExternalLEDBridge
@@ -98,6 +99,8 @@ def _syswatch_loop() -> None:
                 except Exception:
                     data = None  # mid-write; retry next poll
                 if isinstance(data, dict):
+                    syswatch_status["file_alert"] = dict(data)
+                    syswatch_status["file_alert_seen_epoch"] = time.time()
                     alert_id = data.get("alert_id", data.get("id"))
                     alert_id = None if alert_id is None else str(alert_id)
                     if first:
@@ -135,7 +138,7 @@ def start_syswatch_watcher() -> None:
     _syswatch_thread.start()
 
 
-app = FastAPI(title="Lighter", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Lighter", version="2.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -186,6 +189,15 @@ class AlertRequest(BaseModel):
     duration: float = Field(default=6.0, ge=1.0, le=60.0)
 
 
+class AutoStartUpdate(BaseModel):
+    enabled: bool
+
+
+# v2.1: most recent alert received through POST /api/alert (shown on the SysWatch Alerts card)
+_api_alert_lock = threading.Lock()
+_last_api_alert: Dict[str, Any] = {}
+
+
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
@@ -196,7 +208,7 @@ def health() -> Dict[str, Any]:
     return {
         "ok": True,
         "app": "Lighter",
-        "version": "1.0.0",
+        "version": "2.1.0",
         "openrgb": bridge.status(),
         "syswatch_watcher": syswatch_status,
     }
@@ -271,6 +283,17 @@ def get_telemetry() -> Dict[str, Any]:
 @app.post("/api/alert")
 def post_alert(body: AlertRequest) -> Dict[str, Any]:
     entry = engine.trigger_alert(level=body.level, message=body.message, duration=body.duration)
+    with _api_alert_lock:
+        _last_api_alert.clear()
+        _last_api_alert.update({
+            "category": "alert",
+            "severity": entry["level"],
+            "detail": entry["message"],
+            "suggested_color": _alert_hex(entry["level"]),
+            "timestamp": entry["timestamp"],
+            "epoch": entry["epoch"],
+            "source": "api/alert",
+        })
     return {"ok": True, "alert": entry}
 
 
@@ -361,6 +384,111 @@ def toggle_external_led(dev_id: str) -> Dict[str, Any]:
 @app.post("/api/external-leds/{dev_id}/test")
 def test_external_led(dev_id: str) -> Dict[str, Any]:
     return external_leds.test(dev_id)
+
+
+# ------------------------------------------------------------------ v2.1: auto-start with Windows
+@app.get("/api/autostart")
+def get_autostart() -> Dict[str, Any]:
+    return autostart.status()
+
+
+@app.post("/api/autostart")
+def set_autostart(body: AutoStartUpdate) -> Dict[str, Any]:
+    return autostart.set_enabled(body.enabled)
+
+
+# ------------------------------------------------------------------ v2.1: SysWatch alerts card
+_ALERT_HEX = {"critical": "#FF1E38", "error": "#FF1E38", "warning": "#FFB020", "info": "#38BDF8", "test": "#FF8C00"}
+
+
+def _alert_hex(level: Any) -> str:
+    return _ALERT_HEX.get(str(level or "").strip().lower(), "#38BDF8")
+
+
+def _normalize_file_alert(data: Dict[str, Any]) -> Dict[str, Any]:
+    severity = str(data.get("severity", data.get("level", "info")) or "info").strip().lower()
+    parts = [str(data.get(k)).strip() for k in ("title", "detail", "message", "action") if data.get(k)]
+    epoch = None
+    for k in ("epoch", "timestamp_epoch", "time_epoch", "ts"):
+        try:
+            if data.get(k) is not None:
+                epoch = float(data.get(k))
+                break
+        except Exception:
+            pass
+    timestamp = data.get("timestamp", data.get("time", data.get("created_at")))
+    if timestamp is None and epoch is not None:
+        timestamp = time.strftime("%I:%M:%S %p", time.localtime(epoch))
+    return {
+        "id": data.get("alert_id", data.get("id")),
+        "category": str(data.get("category", data.get("type", data.get("kind", "system"))) or "system"),
+        "severity": severity,
+        "detail": " - ".join(parts) or f"SysWatch {severity} alert",
+        "suggested_color": str(data.get("suggested_color", data.get("color")) or _alert_hex(severity)),
+        "timestamp": None if timestamp is None else str(timestamp),
+        "epoch": epoch if epoch is not None else syswatch_status.get("file_alert_seen_epoch"),
+        "source": "syswatch-file",
+    }
+
+
+@app.get("/api/syswatch/status")
+def syswatch_alert_status() -> Dict[str, Any]:
+    file_exists = False
+    file_alert: Optional[Dict[str, Any]] = None
+    file_error: Optional[str] = None
+    try:
+        file_exists = SYSWATCH_ALERT_PATH.exists()
+        if file_exists:
+            raw = json.loads(SYSWATCH_ALERT_PATH.read_text(encoding="utf-8-sig") or "{}")
+            if isinstance(raw, dict) and raw:
+                file_alert = _normalize_file_alert(raw)
+    except Exception as exc:
+        file_error = str(exc)
+    with _api_alert_lock:
+        api_alert = dict(_last_api_alert) if _last_api_alert else None
+
+    candidates = [a for a in (file_alert, api_alert) if a]
+    last_alert = None
+    if candidates:
+        last_alert = dict(max(candidates, key=lambda a: float(a.get("epoch") or 0.0)))
+
+    state = engine.get_state()
+    return {
+        "connected": bool(syswatch_status.get("running")) and (file_exists or api_alert is not None),
+        "watcher_running": bool(syswatch_status.get("running")),
+        "file_exists": file_exists,
+        "file": str(SYSWATCH_ALERT_PATH),
+        "file_error": file_error,
+        "last_alert": last_alert,
+        "handled_from_file": int(syswatch_status.get("handled", 0) or 0),
+        "alert_active": bool(state.get("alert_active")),
+        "alert_remaining_s": state.get("alert_remaining_s", 0),
+        "message": None if last_alert else "Listening for SysWatch alerts — no alerts yet",
+    }
+
+
+@app.post("/api/syswatch/test")
+def syswatch_test_flash() -> Dict[str, Any]:
+    before = engine.get_state()
+    entry = engine.trigger_alert(level="test", message="SysWatch test flash", duration=2.0, color=(255, 140, 0))
+    alert = {
+        "category": "test",
+        "severity": "info",
+        "detail": "SysWatch ↔ Lighter test flash",
+        "suggested_color": "#FF8C00",
+        "timestamp": entry["timestamp"],
+        "epoch": entry["epoch"],
+        "source": "lighter-ui",
+    }
+    with _api_alert_lock:
+        _last_api_alert.clear()
+        _last_api_alert.update(alert)
+    return {
+        "ok": True,
+        "alert": alert,
+        "duration_s": 2.0,
+        "restores_to": {"mode": before.get("mode"), "theme_id": before.get("theme_id"), "style": before.get("style")},
+    }
 
 
 def run() -> None:

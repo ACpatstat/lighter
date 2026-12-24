@@ -309,6 +309,34 @@
           </div>
         </section>
 
+        <!-- v2.1: Auto-Start with Windows -->
+        <section class="card" id="autoStartCard">
+          <div class="card-head">
+            <h2>Auto-Start with Windows</h2>
+            <span class="status-pill off" id="autoStartPill">Checking...</span>
+          </div>
+          <p class="hint" id="autoStartStatus">When On, Lighter opens by itself after you sign in to Windows. No admin rights needed, and you can turn it off anytime.</p>
+          <div class="v21-actions">
+            <button class="btn btn-small" id="autoStartBtn">Turn On</button>
+          </div>
+        </section>
+
+        <!-- v2.1: SysWatch Alerts -->
+        <section class="card" id="syswatchCard">
+          <div class="card-head">
+            <h2>SysWatch Alerts</h2>
+            <span class="status-pill off" id="syswatchPill">Checking...</span>
+          </div>
+          <div class="syswatch-latest" id="syswatchLatest">
+            <div class="empty-state">Listening for SysWatch alerts &mdash; no alerts yet</div>
+          </div>
+          <p class="hint">SysWatch watches your PC. When it spots a problem, Lighter flashes your lights, then goes back to your lighting.</p>
+          <div class="v21-actions">
+            <button class="btn btn-small btn-amber" id="syswatchTestBtn">&#9889; Test Alert Flash</button>
+            <span class="hint" id="syswatchTestResult"></span>
+          </div>
+        </section>
+
         <!-- Beginner Quick Guide -->
         <section class="card guide-card">
           <details>

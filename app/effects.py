@@ -46,6 +46,7 @@ ALERT_COLORS: Dict[str, RGB] = {
     "critical": (255, 30, 56),
     "warning": (255, 176, 32),
     "info": (56, 189, 248),
+    "test": (255, 140, 0),  # amber #FF8C00 - SysWatch test flash (v2.1)
 }
 
 
@@ -514,6 +515,7 @@ class LightingEngine:
 
         # Alert override state
         self._alert_until: float = 0.0
+        self._alert_color_override: Optional[RGB] = None
         self._alert_level: str = "info"
         self._alert_message: str = ""
         self._alert_log: Deque[Dict[str, Any]] = deque(maxlen=25)
@@ -646,7 +648,8 @@ class LightingEngine:
         self.save_config()
         return self.get_state()
 
-    def trigger_alert(self, level: str = "info", message: str = "Alert triggered", duration: float = 6.0) -> Dict[str, Any]:
+    def trigger_alert(self, level: str = "info", message: str = "Alert triggered", duration: float = 6.0,
+                      color: Optional[RGB] = None) -> Dict[str, Any]:
         lvl = level.strip().lower()
         if lvl not in ALERT_COLORS:
             lvl = "info"
@@ -662,6 +665,7 @@ class LightingEngine:
             self._alert_level = lvl
             self._alert_message = entry["message"]
             self._alert_until = time.monotonic() + dur
+            self._alert_color_override = tuple(color) if color is not None else None
             self._alert_log.appendleft(entry)
         return entry
 
@@ -970,10 +974,11 @@ class LightingEngine:
                     brightness = self.brightness
                     alert_active = t0 < self._alert_until
                     alert_level = self._alert_level
+                    alert_color_override = self._alert_color_override
 
                 device_palettes: Optional[Dict[int, List[RGB]]] = None
                 if alert_active:
-                    base = ALERT_COLORS.get(alert_level, (56, 189, 248))
+                    base = alert_color_override or ALERT_COLORS.get(alert_level, (56, 189, 248))
                     # Crisp 2.5 Hz alert pulse
                     flash = 0.12 + 0.88 * (0.5 + 0.5 * math.sin(t0 * 15.0))
                     frame = [scale_rgb(base, flash)] * 8

@@ -680,3 +680,17 @@ input[type="range"] {
 .switch input:checked + span::before { transform: translateX(18px); }
 .discovered { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .ext-actions { display: inline-flex; gap: 4px; }
+
+/* ==================================================================== Lighter v2.1 */
+.status-pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.03em; border: 1px solid var(--border); color: var(--muted); background: rgba(255,255,255,0.05); }
+.status-pill.on { color: #34d399; border-color: rgba(52,211,153,0.45); background: rgba(16,185,129,0.12); }
+.status-pill.off { color: var(--muted); }
+.status-pill.amber { color: #ffb04d; border-color: rgba(255,140,0,0.55); background: rgba(255,140,0,0.14); }
+.v21-actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.btn-amber { border-color: rgba(255,140,0,0.6) !important; color: #ffb04d !important; }
+.btn-amber:hover { background: rgba(255,140,0,0.16) !important; }
+.syswatch-latest { margin: 6px 0 8px; }
+.syswatch-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.04); border: 1px solid var(--border); }
+.syswatch-swatch { width: 14px; height: 14px; border-radius: 50%; margin-top: 3px; flex: 0 0 auto; box-shadow: 0 0 8px rgba(255,255,255,0.25); }
+.syswatch-detail { font-size: 0.88rem; margin-top: 2px; }
+.syswatch-meta { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }

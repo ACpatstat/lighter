@@ -648,3 +648,95 @@ function bindV2() {
   setInterval(loadExternalLeds, 8000);
 }
 bindV2();
+
+// ==================================================================== Lighter v2.1
+let autoStartEnabled = false;
+
+function renderAutoStart(res) {
+  const pill = $("autoStartPill");
+  const btn = $("autoStartBtn");
+  if (!pill || !btn) return;
+  autoStartEnabled = !!res.enabled;
+  if (res.supported === false) {
+    pill.textContent = "Windows only";
+    pill.className = "status-pill off";
+    btn.disabled = true;
+    $("autoStartStatus").textContent = "Auto-start is only available on your Windows PC.";
+    return;
+  }
+  btn.disabled = false;
+  pill.textContent = autoStartEnabled ? "On" : "Off";
+  pill.className = "status-pill " + (autoStartEnabled ? "on" : "off");
+  btn.textContent = autoStartEnabled ? "Turn Off" : "Turn On";
+  $("autoStartStatus").textContent = autoStartEnabled
+    ? "On. Lighter opens by itself after you sign in to Windows. Click Turn Off to stop that."
+    : "Off. Turn On to have Lighter open by itself after you sign in to Windows. No admin rights needed.";
+  if (res.error) $("autoStartStatus").textContent = "Could not change auto-start: " + res.error;
+}
+
+async function loadAutoStart() {
+  try { renderAutoStart(await api("/api/autostart")); } catch (e) { console.error(e); }
+}
+
+async function toggleAutoStart() {
+  const btn = $("autoStartBtn");
+  btn.disabled = true;
+  try {
+    renderAutoStart(await api("/api/autostart", { method: "POST", body: JSON.stringify({ enabled: !autoStartEnabled }) }));
+  } catch (e) {
+    console.error(e);
+    btn.disabled = false;
+  }
+}
+
+async function loadSysWatch() {
+  const box = $("syswatchLatest");
+  const pill = $("syswatchPill");
+  if (!box || !pill) return;
+  try {
+    const res = await api("/api/syswatch/status");
+    pill.textContent = res.alert_active ? "Flashing now" : res.connected ? "Connected" : res.watcher_running ? "Listening" : "Offline";
+    pill.className = "status-pill " + (res.alert_active ? "amber" : (res.connected || res.watcher_running) ? "on" : "off");
+    const a = res.last_alert;
+    if (!a) {
+      box.innerHTML = '<div class="empty-state">Listening for SysWatch alerts &mdash; no alerts yet</div>';
+      return;
+    }
+    const color = /^#[0-9a-f]{6}$/i.test(a.suggested_color || "") ? a.suggested_color : "#38BDF8";
+    box.innerHTML =
+      '<div class="syswatch-row"><span class="syswatch-swatch" style="background:' + color + '"></span>' +
+      '<div class="syswatch-text"><div><strong>' + escHtml(String(a.severity || "info").toUpperCase()) + '</strong> · ' + escHtml(a.category || "system") + '</div>' +
+      '<div class="syswatch-detail">' + escHtml(a.detail || "") + '</div>' +
+      '<div class="syswatch-meta">' + escHtml(a.timestamp || "") + (a.source ? " · from " + escHtml(a.source) : "") + '</div></div></div>';
+  } catch (e) { console.error(e); }
+}
+
+async function testSysWatchFlash() {
+  const btn = $("syswatchTestBtn");
+  const out = $("syswatchTestResult");
+  btn.disabled = true;
+  out.textContent = "Flashing amber for 2 seconds...";
+  try {
+    const res = await api("/api/syswatch/test", { method: "POST" });
+    loadSysWatch();
+    setTimeout(() => {
+      const back = res.restores_to || {};
+      out.textContent = "Done. Your lights went back to " + (back.mode === "theme" ? (back.theme_id || "your theme") : (back.mode || "your lighting")) + ".";
+      btn.disabled = false;
+      loadSysWatch();
+    }, 2300);
+  } catch (e) {
+    out.textContent = "Test flash failed.";
+    btn.disabled = false;
+  }
+}
+
+function bindV21() {
+  $("autoStartBtn")?.addEventListener("click", toggleAutoStart);
+  $("syswatchTestBtn")?.addEventListener("click", testSysWatchFlash);
+  loadAutoStart();
+  loadSysWatch();
+  setInterval(loadSysWatch, 4000);
+  setInterval(loadAutoStart, 10000);
+}
+bindV21();
