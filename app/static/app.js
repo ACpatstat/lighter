@@ -532,7 +532,9 @@ async function loadPresets() {
         '<span class="look-swatch" aria-hidden="true"><i style="background:' + escHtml(sw[0]) + '"></i><i style="background:' + escHtml(sw[1] || sw[0]) + '"></i></span>' +
         '<span class="look-text"><span class="look-name">' + escHtml(p.name) + ' <em class="look-active-tag" hidden>ACTIVE</em></span>' +
         '<span class="look-sub">' + escHtml(sub) + '</span></span></button>' +
+        '<button class="look-star' + (p.favorite ? ' starred' : '') + '" title="' + (p.favorite ? 'Starred as your favorite. Click to go back to the default Christmas Eve favorite.' : 'Star this look as your favorite') + '" aria-label="' + (p.favorite ? 'Unstar favorite look ' : 'Star as favorite look ') + escHtml(p.name) + '" aria-pressed="' + (p.favorite ? 'true' : 'false') + '">' + (p.favorite ? '&#9733;' : '&#9734;') + '</button>' +
         '<button class="preset-del" title="Delete this look" aria-label="Delete saved look ' + escHtml(p.name) + '">&times;</button>';
+      chip.classList.toggle("favorite", !!p.favorite);
       chip.querySelector(".preset-apply").addEventListener("click", async () => {
         try {
           await api("/api/presets/" + encodeURIComponent(p.name) + "/apply", { method: "POST" });
@@ -540,11 +542,20 @@ async function loadPresets() {
           renderLooksActive();
         } catch (e) { console.error("Apply look failed", e); }
       });
+      chip.querySelector(".look-star").addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        try {
+          await api("/api/favorite", { method: "POST", body: JSON.stringify({ preset: p.favorite ? null : p.name }) });
+          await loadPresets();
+          await refreshFavorite();
+        } catch (e) { console.error("Star favorite failed", e); }
+      });
       chip.querySelector(".preset-del").addEventListener("click", async (ev) => {
         ev.stopPropagation();
         if (!window.confirm('Delete the saved look "' + p.name + '"?')) return;
         await api("/api/presets/" + encodeURIComponent(p.name), { method: "DELETE" });
         loadPresets();
+        refreshFavorite();
       });
       wrap.appendChild(chip);
     }
@@ -1164,3 +1175,246 @@ renderState = function (s) {
   try { renderDeviceStrip(s); } catch (e) { console.error(e); }
 };
 $("resyncAllBtn")?.addEventListener("click", resyncAllLights);
+
+
+// ==================================================================== Lighter v2.5: Live Color Preview + Favorite Look + Export/Import
+const v25 = {
+  preview: null,
+  from: null,
+  to: null,
+  blendStart: 0,
+  phase: 0,
+  lastTs: 0,
+  favorite: null,
+  raf: 0,
+};
+
+function v25HexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return [148, 163, 184];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function v25Sample(cols, t) {
+  const n = cols.length;
+  if (n === 0) return [0, 0, 0];
+  if (n === 1) return cols[0];
+  const x = ((t % 1) + 1) % 1;
+  const f = x * n;
+  const i = Math.floor(f) % n;
+  const j = (i + 1) % n;
+  const k = f - Math.floor(f);
+  return [0, 1, 2].map((c) => cols[i][c] + (cols[j][c] - cols[i][c]) * k);
+}
+
+function v25UpdatePreview(s) {
+  const pv = s && s.preview ? s.preview : null;
+  const colors = pv && Array.isArray(pv.colors) && pv.colors.length
+    ? pv.colors
+    : (s && s.preview_colors && s.preview_colors.length ? s.preview_colors : ["#FF1414", "#00E640"]);
+  const next = colors.map(v25HexToRgb);
+  const now = performance.now();
+  if (v25.to) {
+    v25.from = v25CurrentColors(now);
+  } else {
+    v25.from = next;
+  }
+  v25.to = next;
+  v25.blendStart = now;
+  v25.preview = pv || { colors, style: s?.style, mode: s?.mode, brightness: s?.brightness, speed: s?.speed, label: "" };
+  const label = $("livePreviewLabel");
+  if (label) {
+    const p = v25.preview;
+    const bits = [];
+    if (p.label) bits.push(p.label);
+    if (p.brightness != null) bits.push(Math.round(Number(p.brightness)) + "% brightness");
+    label.textContent = bits.length ? bits.join(" · ") : "Showing what your lights are doing right now";
+  }
+  if (s && s.favorite) v25RenderFavorite(s.favorite);
+}
+
+function v25CurrentColors(now) {
+  if (!v25.to) return null;
+  const k = Math.min(1, Math.max(0, (now - v25.blendStart) / 320));
+  const from = v25.from || v25.to;
+  const n = v25.to.length;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const a = from[Math.floor(i * from.length / n)] || from[0];
+    const b = v25.to[i];
+    out.push([0, 1, 2].map((c) => a[c] + (b[c] - a[c]) * k));
+  }
+  return out;
+}
+
+function v25Draw(ts) {
+  v25.raf = requestAnimationFrame(v25Draw);
+  const canvas = $("livePreviewCanvas");
+  if (!canvas || !v25.to) return;
+  const wrap = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.floor(wrap.clientWidth * dpr));
+  const h = Math.max(1, Math.floor(wrap.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const dt = v25.lastTs ? Math.min(0.1, (ts - v25.lastTs) / 1000) : 0;
+  v25.lastTs = ts;
+  const p = v25.preview || {};
+  const speed = Math.max(0.1, Number(p.speed) || 0.45);
+  const style = String(p.style || "wave");
+  const mode = String(p.mode || "theme");
+  const ctx = canvas.getContext("2d");
+  const cols = v25CurrentColors(ts) || v25.to;
+
+  if (p.stealth_off) {
+    ctx.fillStyle = "#030407";
+    ctx.fillRect(0, 0, w, h);
+    wrap.style.boxShadow = "none";
+    return;
+  }
+
+  let shift = 0;
+  let pulse = 1;
+  const animated = mode === "theme";
+  if (animated && style === "wave") { v25.phase += dt * speed * 0.32; shift = v25.phase; }
+  else if (animated && style === "aurora") { v25.phase += dt * speed * 0.07; shift = v25.phase; pulse = 0.86 + 0.14 * Math.sin(ts / 1000 * speed * 0.9); }
+  else if (animated && style === "comet") { v25.phase += dt * speed * 0.45; shift = v25.phase; }
+  else if (animated && style === "breathing") { pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(ts / 1000 * speed * 2.2)); }
+  else if (mode === "audio" && p.energy != null) { pulse = 0.55 + 0.45 * Math.min(1, Number(p.energy) * 1.4); v25.phase += dt * 0.15; shift = v25.phase; }
+  else if (mode === "ambient") { v25.phase += dt * 0.04; shift = v25.phase; }
+
+  // The engine frame already carries the wave position; scrolling it keeps the bar alive between polls.
+  const loop = cols.concat([cols[0]]);
+  const grad = ctx.createLinearGradient(0, 0, w, 0);
+  const stops = 24;
+  for (let i = 0; i <= stops; i++) {
+    const x = i / stops;
+    let c;
+    if (animated && style === "comet") {
+      const head = ((shift % 1) + 1) % 1;
+      let d = Math.abs(x - head); d = Math.min(d, 1 - d);
+      const glow = Math.max(0, 1 - d * 7);
+      const base = v25Sample(loop, x + shift * 0.2).map((v) => v * 0.18);
+      const top = v25Sample(loop, head);
+      c = base.map((v, k) => v + (top[k] - v) * glow);
+    } else {
+      c = v25Sample(loop, x + shift);
+    }
+    const r = Math.round(Math.min(255, c[0] * pulse));
+    const g = Math.round(Math.min(255, c[1] * pulse));
+    const b = Math.round(Math.min(255, c[2] * pulse));
+    grad.addColorStop(x, "rgb(" + r + "," + g + "," + b + ")");
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  const avg = cols.reduce((acc, c) => [acc[0] + c[0], acc[1] + c[1], acc[2] + c[2]], [0, 0, 0]).map((v) => Math.round(v / cols.length));
+  wrap.style.boxShadow = "0 0 " + Math.round(26 * pulse) + "px rgba(" + avg[0] + "," + avg[1] + "," + avg[2] + "," + (0.55 * pulse).toFixed(2) + ")";
+}
+
+function v25RenderFavorite(fav) {
+  if (!fav) return;
+  v25.favorite = fav;
+  const btn = $("favoriteApplyBtn");
+  const sub = $("favoriteSublabel");
+  const name = fav.name || "Christmas Eve";
+  const desc = fav.is_default ? "Christmas Eve (crimson & emerald wave, 100%)" : name + (fav.subtitle ? " (" + fav.subtitle + ")" : "");
+  if (btn) btn.title = "Go back to your favorite look: " + desc;
+  if (sub) sub.textContent = "Favorite: " + (fav.is_default ? "Christmas Eve (default)" : name);
+}
+
+async function refreshFavorite() {
+  try {
+    const fav = await api("/api/favorite");
+    v25RenderFavorite(fav);
+  } catch (e) { /* older server or offline */ }
+}
+
+async function applyFavoriteLook() {
+  const btn = $("favoriteApplyBtn");
+  try {
+    const res = await api("/api/favorite/apply", { method: "POST", body: "{}" });
+    if (btn) { btn.classList.remove("flash"); void btn.offsetWidth; btn.classList.add("flash"); }
+    if (res.favorite) v25RenderFavorite(res.favorite);
+    await pollState();
+    try { renderLooksActive(); } catch (e) { /* ignore */ }
+  } catch (e) { console.error("Favorite look failed", e); }
+}
+
+function v25LooksStatus(msg, kind) {
+  const el = $("looksIoStatus");
+  if (!el) return;
+  el.textContent = msg || "";
+  el.classList.toggle("ok", kind === "ok");
+  el.classList.toggle("err", kind === "err");
+  clearTimeout(v25LooksStatus._t);
+  if (msg) v25LooksStatus._t = setTimeout(() => { el.textContent = ""; el.classList.remove("ok", "err"); }, 6000);
+}
+
+async function exportLooks() {
+  try {
+    const res = await fetch("/api/presets/export");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "lighter-looks.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    let n = 0;
+    try { n = Object.keys(JSON.parse(await blob.text()).presets || {}).length; } catch (e) { /* ignore */ }
+    v25LooksStatus("Exported " + n + " look" + (n === 1 ? "" : "s") + " to lighter-looks.json", "ok");
+  } catch (e) {
+    v25LooksStatus("Export failed. Try again.", "err");
+  }
+}
+
+async function importLooksFile(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    let parsed;
+    try { parsed = JSON.parse(text); } catch (e) { v25LooksStatus("That file is not a valid looks backup (not JSON).", "err"); return; }
+    const res = await fetch("/api/presets/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(parsed),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      v25LooksStatus("Import failed: " + (data.detail || "invalid looks file"), "err");
+      return;
+    }
+    const n = Number(data.imported_count || 0);
+    v25LooksStatus("Imported " + n + " look" + (n === 1 ? "" : "s") + "!", "ok");
+    await loadPresets();
+    await refreshFavorite();
+  } catch (e) {
+    v25LooksStatus("Import failed. Try again.", "err");
+  }
+}
+
+const _renderStateV25 = renderState;
+renderState = function (s) {
+  _renderStateV25(s);
+  try { v25UpdatePreview(s); } catch (e) { console.error(e); }
+};
+
+function initV25() {
+  $("favoriteApplyBtn")?.addEventListener("click", applyFavoriteLook);
+  $("exportLooksBtn")?.addEventListener("click", exportLooks);
+  $("importLooksBtn")?.addEventListener("click", () => $("importLooksFile")?.click());
+  $("importLooksFile")?.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    await importLooksFile(file);
+    e.target.value = "";
+  });
+  refreshFavorite();
+  if (!v25.raf) v25.raf = requestAnimationFrame(v25Draw);
+}
+
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initV25);
+else initV25();

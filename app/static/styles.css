@@ -812,3 +812,40 @@ input[type="range"] {
 #resyncAllBtn.busy { opacity: 0.7; cursor: progress; }
 #resyncResult.ok { color: #4ade80; }
 #resyncResult.bad { color: #fbbf24; }
+
+
+/* ==================================================================== Lighter v2.5 */
+.live-preview-card { padding-bottom: 16px; }
+.live-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
+.live-preview-title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.live-preview-title h2 { margin: 0; }
+.favorite-wrap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.btn-favorite {
+  background: linear-gradient(135deg, #FF1414, #b3123a 45%, #00E640);
+  color: #fff; border: 1px solid rgba(255,255,255,0.25); font-weight: 700;
+  padding: 9px 16px; border-radius: 12px; cursor: pointer;
+  box-shadow: 0 0 18px rgba(255,20,20,0.35), 0 0 18px rgba(0,230,64,0.25);
+  transition: transform .12s, box-shadow .2s, filter .2s;
+}
+.btn-favorite:hover { filter: brightness(1.15); transform: translateY(-1px); box-shadow: 0 0 26px rgba(255,20,20,0.5), 0 0 26px rgba(0,230,64,0.4); }
+.btn-favorite:active { transform: translateY(0); }
+.btn-favorite.flash { animation: favFlash .6s ease; }
+@keyframes favFlash { 0% { filter: brightness(1.6); } 100% { filter: brightness(1); } }
+.favorite-sub { font-size: 0.8rem; }
+.live-preview-wrap {
+  position: relative; height: 46px; border-radius: 14px; overflow: hidden;
+  border: 1px solid var(--border-hi); background: #05070d;
+}
+#livePreviewCanvas { display: block; width: 100%; height: 100%; }
+.live-preview-wrap::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: 14px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.16), rgba(255,255,255,0) 45%, rgba(0,0,0,0.25));
+}
+.looks-tools { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.looks-io-status { font-size: 0.8rem; }
+.looks-io-status.ok { color: #4ade80; }
+.looks-io-status.err { color: #f87171; }
+.look-chip .look-star { padding: 6px 10px; color: var(--muted); border-left: 1px solid var(--border-hi); font-size: 1.05rem; line-height: 1; }
+.look-chip .look-star:hover { color: #fbbf24; }
+.look-chip .look-star.starred { color: #fbbf24; text-shadow: 0 0 10px rgba(251,191,36,0.8); }
+.look-chip.favorite { border-color: rgba(251,191,36,0.55); }

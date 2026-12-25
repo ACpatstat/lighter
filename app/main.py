@@ -23,7 +23,8 @@ setup_logging()
 redirect_missing_std_streams()
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -42,6 +43,8 @@ from .scheduler import DailyScheduler
 from .telemetry import TelemetryReader
 from .themes import THEMES
 from .usb_watcher import UsbHotplugWatcher
+from . import favorite as favorite_mod
+from .favorite import FavoriteStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -51,6 +54,7 @@ engine = LightingEngine(bridge=bridge, telemetry=telemetry)
 hotkeys = HotkeyManager(apply_settings=engine.update_settings, get_state=engine.get_state)
 STATE_DIR = PROJECT_ROOT / "state"
 presets = PresetStore(STATE_DIR)
+favorite = FavoriteStore(STATE_DIR)
 external_leds = ExternalLEDBridge(STATE_DIR)
 app_profiles = AppProfileWatcher(STATE_DIR, apply_settings=engine.update_settings)
 engine.frame_listeners.append(external_leds.push)
@@ -293,7 +297,7 @@ def start_syswatch_watcher() -> None:
     _syswatch_thread.start()
 
 
-app = FastAPI(title="Lighter", version="2.4.0", lifespan=lifespan)
+app = FastAPI(title="Lighter", version="2.5.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -363,7 +367,7 @@ def health() -> Dict[str, Any]:
     return {
         "ok": True,
         "app": "Lighter",
-        "version": "2.4.0",
+        "version": "2.5.0",
         "openrgb": bridge.status(),
         "syswatch_watcher": syswatch_status,
     }
@@ -405,7 +409,18 @@ def get_state() -> Dict[str, Any]:
     state["active_quick_preset_name"] = (
         str(quick_presets.QUICK_BY_ID[active_qp]["name"]) if active_qp else None
     )
-    state["version"] = "2.4.0"
+    state["version"] = "2.5.0"
+    # v2.5: live color preview + favorite look
+    try:
+        state["preview"] = build_preview(state)
+    except Exception:
+        state["preview"] = {"colors": list(state.get("preview_colors") or []), "style": state.get("style"),
+                            "mode": state.get("mode"), "brightness": state.get("brightness"),
+                            "speed": state.get("speed"), "label": ""}
+    try:
+        state["favorite"] = favorite_info()
+    except Exception:
+        state["favorite"] = None
     state["usb_watcher"] = usb_watcher.status()
     state["logging"] = logging_status()
     return state
@@ -540,6 +555,14 @@ def _decorate_presets(data: Dict[str, Any]) -> Dict[str, Any]:
     for p in data.get("presets", []):
         p["active"] = p.get("name") == active_name
     data["active"] = active_name
+    # v2.5: mark the starred favorite look (display only)
+    try:
+        fav = _favorite_saved_name()
+    except Exception:
+        fav = None
+    for p in data.get("presets", []):
+        p["favorite"] = fav is not None and p.get("name") == fav
+    data["favorite"] = fav
     return data
 
 
@@ -568,7 +591,238 @@ def apply_preset(name: str) -> Dict[str, Any]:
 
 @app.delete("/api/presets/{name}")
 def delete_preset(name: str) -> Dict[str, Any]:
-    return {"ok": presets.delete(name), **_decorate_presets(presets.list())}
+    ok = presets.delete(name)
+    if ok:
+        # v2.5: deleting the starred look falls back to the default Christmas Eve favorite.
+        favorite.clear_if(name)
+    return {"ok": ok, **_decorate_presets(presets.list())}
+
+
+# ------------------------------------------------------------------ v2.5: live color preview
+APP_VERSION = "2.5.0"
+
+
+def _preview_label(state: Dict[str, Any]) -> str:
+    mode = state.get("mode")
+    if state.get("alert_active"):
+        return "Alert Flash"
+    if mode == "theme":
+        if state.get("theme_id") == "stealth_off" and not state.get("use_custom_colors"):
+            return "Stealth Off"
+        if state.get("use_custom_colors"):
+            name = "Custom Colors"
+        else:
+            tid = str(state.get("theme_id") or "")
+            name = str(THEMES_BY_ID.get(tid, {}).get("name", tid) or "Theme")
+        style = str(state.get("style") or "wave")
+        return name + " \u00b7 " + style.replace("_", " ").title()
+    if mode == "ambient":
+        return "Screen Sync" + (" \u00b7 Spatial" if state.get("ambient_spatial", True) else "")
+    if mode == "pc_status":
+        tel = state.get("telemetry") or {}
+        return "PC Status" + (" \u00b7 " + str(tel.get("status_label")) if tel.get("status_label") else "")
+    if mode in ("audio", "music"):
+        return "Audio Reactive" + (" \u00b7 Band-Split" if state.get("audio_band_split") else "")
+    return str(mode or "")
+
+
+def build_preview(state: Dict[str, Any]) -> Dict[str, Any]:
+    colors = [str(c).upper() for c in (state.get("preview_colors") or []) if c]
+    mode = state.get("mode")
+    stealth = (mode == "theme" and state.get("theme_id") == "stealth_off" and not state.get("use_custom_colors"))
+    brightness = state.get("brightness")
+    if stealth or brightness == 0:
+        if not colors or stealth:
+            colors = ["#000000"] * max(8, len(colors))
+    if not colors:
+        colors = ["#FF1414", "#00E640"]
+    audio = state.get("audio") or {}
+    energy = None
+    if mode in ("audio", "music"):
+        try:
+            energy = round(float(audio.get("energy") or 0.0), 3)
+        except Exception:
+            energy = 0.0
+    return {
+        "colors": colors,
+        "style": state.get("style"),
+        "mode": mode,
+        "brightness": brightness,
+        "speed": state.get("speed"),
+        "label": _preview_label(state),
+        "stealth_off": bool(stealth or brightness == 0),
+        "alert_active": bool(state.get("alert_active")),
+        "energy": energy,
+    }
+
+
+# ------------------------------------------------------------------ v2.5: favorite look
+def _favorite_saved_name() -> Optional[str]:
+    """Starred saved look name if it still exists, else None (default favorite)."""
+    starred = favorite.get()
+    if not starred:
+        return None
+    real = _find_saved_look(starred)
+    if real is None:
+        # Starred look disappeared (e.g. presets.json edited by hand): clean up and fall back.
+        favorite.set(None)
+        return None
+    return real
+
+
+def favorite_info() -> Dict[str, Any]:
+    real = _favorite_saved_name()
+    if real is not None:
+        look = presets.get(real) or {}
+        desc = presets_mod.describe(look)
+        return {
+            "preset": real,
+            "name": real,
+            "is_default": False,
+            "subtitle": desc.get("subtitle", ""),
+            "swatches": desc.get("swatches", []),
+            "default_name": favorite_mod.DEFAULT_FAVORITE_NAME,
+        }
+    return {
+        "preset": None,
+        "name": favorite_mod.DEFAULT_FAVORITE_NAME,
+        "is_default": True,
+        "subtitle": "Crimson & Emerald \u00b7 Wave \u00b7 100%",
+        "swatches": list(favorite_mod.DEFAULT_FAVORITE_SWATCHES),
+        "default_name": favorite_mod.DEFAULT_FAVORITE_NAME,
+    }
+
+
+class FavoriteUpdate(BaseModel):
+    preset: Optional[str] = None
+
+
+@app.get("/api/favorite")
+def get_favorite() -> Dict[str, Any]:
+    return favorite_info()
+
+
+@app.post("/api/favorite")
+def set_favorite(body: FavoriteUpdate) -> Dict[str, Any]:
+    name = (body.preset or "").strip()
+    if not name or name.lower() == "default":
+        favorite.set(None)
+        return {"ok": True, **favorite_info()}
+    saved = _saved_look_name(name)
+    if saved is not None:
+        name = saved
+    real = _find_saved_look(name)
+    if real is None and name.lower() in ("christmas eve", "christmas_eve"):
+        favorite.set(None)
+        return {"ok": True, **favorite_info()}
+    if real is None:
+        raise HTTPException(status_code=404, detail="Saved look not found: " + name)
+    favorite.set(real)
+    return {"ok": True, **favorite_info()}
+
+
+@app.post("/api/favorite/apply")
+def apply_favorite() -> Dict[str, Any]:
+    real = _favorite_saved_name()
+    if real is not None:
+        look = presets.get(real)
+        if look is not None:
+            state = engine.update_settings(PresetStore.to_settings(look))
+            return {"ok": True, "applied": real, "source": "saved", "favorite": favorite_info(), "state": state}
+    state = engine.update_settings(dict(favorite_mod.DEFAULT_FAVORITE_SETTINGS))
+    return {"ok": True, "applied": favorite_mod.DEFAULT_FAVORITE_NAME, "source": "default",
+            "favorite": favorite_info(), "state": state}
+
+
+# ------------------------------------------------------------------ v2.5: export / import saved looks
+@app.get("/api/presets/export")
+def export_presets() -> Response:
+    payload = {
+        "version": APP_VERSION,
+        "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "favorite": _favorite_saved_name(),
+        "presets": presets_mod.export_map(presets),
+    }
+    return Response(
+        content=json.dumps(payload, indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="lighter-looks.json"'},
+    )
+
+
+def _bad_import(msg: str) -> JSONResponse:
+    return JSONResponse(status_code=400, content={"ok": False, "detail": msg})
+
+
+@app.post("/api/presets/import")
+async def import_presets(request: Request):
+    raw = await request.body()
+    if len(raw) > 1_000_000:
+        return _bad_import("That file is too large to be a Lighter looks backup")
+    try:
+        data = json.loads(raw.decode("utf-8-sig") or "null")
+    except Exception:
+        return _bad_import("That file is not valid JSON")
+    if not isinstance(data, dict):
+        return _bad_import("Expected a Lighter looks backup (a JSON object)")
+
+    fav_present = False
+    fav_value: Any = None
+    if "presets" in data and isinstance(data.get("presets"), (dict, list)):
+        src = data["presets"]
+        fav_present = "favorite" in data
+        fav_value = data.get("favorite")
+    elif "presets" in data:
+        return _bad_import("'presets' must be an object of saved looks")
+    else:
+        src = data
+
+    entries: List[Any] = []
+    if isinstance(src, dict):
+        entries = list(src.items())
+    elif isinstance(src, list):
+        for item in src:
+            if not isinstance(item, dict) or "name" not in item:
+                return _bad_import("Each saved look in the list needs a name")
+            entries.append((item.get("name"), {k: v for k, v in item.items() if k != "name"}))
+    else:
+        return _bad_import("Saved looks must be a JSON object")
+    if len(entries) > 500:
+        return _bad_import("Too many saved looks in one file (max 500)")
+
+    clean: Dict[str, Dict[str, Any]] = {}
+    try:
+        for name, look in entries:
+            if isinstance(look, dict):
+                look = {k: v for k, v in look.items() if k != "name"}
+            clean_look = presets_mod.validate_import_look(name, look)
+            clean[str(name).strip()] = clean_look
+    except ValueError as exc:
+        return _bad_import(str(exc))
+
+    presets_mod.merge_looks(presets, clean)
+
+    if fav_present:
+        if fav_value is None or (isinstance(fav_value, str) and not fav_value.strip()):
+            favorite.set(None)
+        elif isinstance(fav_value, str):
+            real = _find_saved_look(fav_value.strip())
+            if real is not None:
+                favorite.set(real)
+        elif isinstance(fav_value, dict) and isinstance(fav_value.get("preset"), str):
+            real = _find_saved_look(fav_value["preset"].strip())
+            if real is not None:
+                favorite.set(real)
+
+    total = len(presets.list().get("presets", []))
+    return {
+        "ok": True,
+        "imported_count": len(clean),
+        "total_count": total,
+        "names": list(clean.keys()),
+        "favorite": _favorite_saved_name(),
+        **_decorate_presets(presets.list()),
+    }
 
 
 # ------------------------------------------------------------------ v2: auto profiles

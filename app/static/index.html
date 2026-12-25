@@ -50,6 +50,23 @@
       </button>
     </section>
 
+    <!-- v2.5 Live Color Preview + Back to Favorite Look -->
+    <section class="card live-preview-card" id="livePreviewCard">
+      <div class="live-preview-head">
+        <div class="live-preview-title">
+          <h2>Live Color Preview</h2>
+          <span class="hint" id="livePreviewLabel">Showing what your lights are doing right now</span>
+        </div>
+        <div class="favorite-wrap">
+          <button class="btn btn-favorite" id="favoriteApplyBtn" title="Go back to your favorite look: Christmas Eve (crimson &amp; emerald wave)">&#9733; Back to Favorite Look</button>
+          <span class="hint favorite-sub" id="favoriteSublabel">Favorite: Christmas Eve</span>
+        </div>
+      </div>
+      <div class="live-preview-wrap" id="livePreviewWrap">
+        <canvas id="livePreviewCanvas" aria-label="Live preview of your RGB lighting"></canvas>
+      </div>
+    </section>
+
     <!-- v2.4 Connected RGB Devices -->
     <section class="card device-strip-card" id="deviceStripCard">
       <div class="card-head device-strip-head">
@@ -76,7 +93,13 @@
         <div class="saved-looks-head">
           <h3>Your Saved Looks</h3>
           <span class="mono-tag" id="presetCount">0</span>
-          <span class="hint">Save whatever your lights are doing right now, then bring it back with one tap.</span>
+          <span class="hint">Save whatever your lights are doing right now, then bring it back with one tap. Tap &#9734; to star your favorite.</span>
+          <span class="looks-tools">
+            <button class="btn btn-small" id="exportLooksBtn" title="Download a backup of Your Saved Looks (lighter-looks.json)">&#11015; Export Looks</button>
+            <button class="btn btn-small" id="importLooksBtn" title="Restore saved looks from a lighter-looks.json backup">&#11014; Import Looks</button>
+            <input type="file" id="importLooksFile" accept=".json,application/json" hidden />
+            <span class="hint looks-io-status" id="looksIoStatus" aria-live="polite"></span>
+          </span>
         </div>
         <div class="inline-form saved-looks-form">
           <input type="text" id="presetName" maxlength="40" placeholder="Name this look (e.g. Late Night Chill)" aria-label="Name this look" />

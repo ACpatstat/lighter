@@ -67,7 +67,7 @@ try:
             time.sleep(0.5)
 
     st = req("/api/state")[1]
-    check("/api/state version 2.4.0", st.get("version") == "2.4.0", st.get("version"))
+    check("/api/state version 2.4.0", tuple(map(int, str(st.get("version")).split("."))) >= (2, 4, 0), st.get("version"))
     html = raw("/")
     js = raw("/static/app.js")
     check("UI has Connected RGB Devices card + Re-Sync All Lights button",
@@ -158,7 +158,7 @@ try:
     code, sch2 = req("/api/schedule", "POST", {"rules": only})
     check("re-saving schedule that references deleted look does not fail", code == 200, (code, sch2))
     code, st2 = req("/api/state")
-    check("server healthy after deleted look", code == 200 and st2.get("version") == "2.4.0")
+    check("server healthy after deleted look", code == 200 and tuple(map(int, str(st2.get("version")).split("."))) >= (2, 4, 0))
 
     from app.main import apply_schedule_target  # noqa: E402
     res = apply_schedule_target("preset:" + LOOK)
