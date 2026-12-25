@@ -8,9 +8,9 @@ if not exist "%VENV_PY%" set "VENV_PY=%APP_DIR%.venv\Scripts\python.exe"
 tasklist /FI "IMAGENAME eq OpenRGB.exe" 2>NUL | find /I "OpenRGB.exe" >NUL
 if errorlevel 1 (
     if exist "%APP_DIR%vendor\OpenRGB\OpenRGB.exe" (
-        start "" "%APP_DIR%vendor\OpenRGB\OpenRGB.exe" --server --startminimized --noautoconnect
+        start "" "%APP_DIR%vendor\OpenRGB\OpenRGB.exe" --server --startminimized --noautoconnect --loglevel 1
     ) else if exist "C:\Program Files\OpenRGB\OpenRGB.exe" (
-        start "" "C:\Program Files\OpenRGB\OpenRGB.exe" --server --startminimized --noautoconnect
+        start "" "C:\Program Files\OpenRGB\OpenRGB.exe" --server --startminimized --noautoconnect --loglevel 1
     )
 )
 

@@ -36,6 +36,7 @@ from .external_leds import ExternalLEDBridge
 from .hotkeys import HotkeyManager
 from .openrgb_bridge import OpenRGBBridge
 from .presets import PresetStore
+from . import presets as presets_mod
 from . import quick_presets
 from .scheduler import DailyScheduler
 from .telemetry import TelemetryReader
@@ -125,6 +126,14 @@ usb_watcher = UsbHotplugWatcher(on_rescan=_usb_hotplug_rescan)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if os.name == "nt":
+        try:
+            from .openrgb_logs import prune_openrgb_logs
+            res = prune_openrgb_logs(keep=3)
+            if res.get("deleted"):
+                logging.getLogger("lighter").info("Pruned %d old OpenRGB logs", len(res["deleted"]))
+        except Exception:
+            pass
     bridge.connect(auto_launch=True)
     bridge.start_watchdog()
     if engine.mode == "audio":
@@ -216,7 +225,7 @@ def start_syswatch_watcher() -> None:
     _syswatch_thread.start()
 
 
-app = FastAPI(title="Lighter", version="2.2.0", lifespan=lifespan)
+app = FastAPI(title="Lighter", version="2.3.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -286,7 +295,7 @@ def health() -> Dict[str, Any]:
     return {
         "ok": True,
         "app": "Lighter",
-        "version": "2.2.0",
+        "version": "2.3.0",
         "openrgb": bridge.status(),
         "syswatch_watcher": syswatch_status,
     }
@@ -328,7 +337,7 @@ def get_state() -> Dict[str, Any]:
     state["active_quick_preset_name"] = (
         str(quick_presets.QUICK_BY_ID[active_qp]["name"]) if active_qp else None
     )
-    state["version"] = "2.2.0"
+    state["version"] = "2.3.0"
     state["usb_watcher"] = usb_watcher.status()
     state["logging"] = logging_status()
     return state
@@ -424,9 +433,27 @@ def get_monitors() -> Dict[str, Any]:
 
 
 # ------------------------------------------------------------------ v2: presets
+def _decorate_presets(data: Dict[str, Any]) -> Dict[str, Any]:
+    # v2.3: add display-only fields (subtitle, swatches, active). Existing fields are unchanged.
+    try:
+        state = engine.get_state()
+    except Exception:
+        state = {}
+    active_name = None
+    for p in data.get("presets", []):
+        p.update(presets_mod.describe(p))
+        p["active"] = bool(state) and presets_mod.matches_state(p, state)
+        if p["active"] and active_name is None:
+            active_name = p.get("name")
+    for p in data.get("presets", []):
+        p["active"] = p.get("name") == active_name
+    data["active"] = active_name
+    return data
+
+
 @app.get("/api/presets")
 def get_presets() -> Dict[str, Any]:
-    return presets.list()
+    return _decorate_presets(presets.list())
 
 
 @app.post("/api/presets")
@@ -435,7 +462,7 @@ def save_preset(body: PresetSave) -> Dict[str, Any]:
         saved = presets.save_from_state(body.name, engine.get_state())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"ok": True, "preset": saved, **presets.list()}
+    return {"ok": True, "preset": saved, **_decorate_presets(presets.list())}
 
 
 @app.post("/api/presets/{name}/apply")
@@ -449,7 +476,7 @@ def apply_preset(name: str) -> Dict[str, Any]:
 
 @app.delete("/api/presets/{name}")
 def delete_preset(name: str) -> Dict[str, Any]:
-    return {"ok": presets.delete(name), **presets.list()}
+    return {"ok": presets.delete(name), **_decorate_presets(presets.list())}
 
 
 # ------------------------------------------------------------------ v2: auto profiles

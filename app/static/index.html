@@ -59,6 +59,20 @@
       <div class="quick-grid" id="quickGrid">
         <div class="empty-state">Loading quick presets&hellip;</div>
       </div>
+
+      <!-- v2.3 Your Saved Looks -->
+      <div class="saved-looks" id="presetsCard">
+        <div class="saved-looks-head">
+          <h3>Your Saved Looks</h3>
+          <span class="mono-tag" id="presetCount">0</span>
+          <span class="hint">Save whatever your lights are doing right now, then bring it back with one tap.</span>
+        </div>
+        <div class="inline-form saved-looks-form">
+          <input type="text" id="presetName" maxlength="40" placeholder="Name this look (e.g. Late Night Chill)" aria-label="Name this look" />
+          <button class="btn btn-primary btn-small" id="savePresetBtn">&#128190; Save Current Look</button>
+        </div>
+        <div class="preset-chips looks-chips" id="presetChips"><div class="empty-state">No saved looks yet. Set up your lights the way you like, type a name, and click Save Current Look.</div></div>
+      </div>
     </section>
 
     <!-- Live RGB Preview Bar -->
@@ -246,15 +260,6 @@
           </div>
         </section>
 
-        <!-- Saved Presets -->
-        <section class="card" id="presetsCard">
-          <div class="card-head"><h2>Saved Presets</h2><span class="mono-tag" id="presetCount">0</span></div>
-          <div class="inline-form">
-            <input type="text" id="presetName" maxlength="40" placeholder="Preset name (e.g. Movie Night)" />
-            <button class="btn btn-small" id="savePresetBtn">Save Current</button>
-          </div>
-          <div class="preset-chips" id="presetChips"><div class="empty-state">No presets yet. Set up your lights, name it, and click Save Current.</div></div>
-        </section>
       </div>
 
       <!-- Right Column: Devices, Alerts & Quick Guide -->

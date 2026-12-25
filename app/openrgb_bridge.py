@@ -144,7 +144,7 @@ class OpenRGBBridge:
         try:
             creationflags = 0x08000000 | 0x00000008 if os.name == "nt" else 0  # CREATE_NO_WINDOW | DETACHED_PROCESS
             subprocess.Popen(
-                [self._openrgb_exe, "--server", "--startminimized", "--noautoconnect"],
+                [self._openrgb_exe, "--server", "--startminimized", "--noautoconnect", "--loglevel", "1"],
                 cwd=str(Path(self._openrgb_exe).parent),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

@@ -108,6 +108,7 @@ function renderAlerts(alerts) {
 
 function renderState(s) {
   state.current = s;
+  try { renderLooksActive(); } catch (e) { /* looks not loaded yet */ }
 
   // Live preview LED bar
   const colors = s.preview_colors && s.preview_colors.length ? s.preview_colors : ["#FF2A85", "#00F0FF"];
@@ -471,43 +472,93 @@ async function loadMonitors() {
   } catch (e) { console.error("Monitor list unavailable", e); }
 }
 
-// ---- presets
+// ---- presets (v2.3: Your Saved Looks)
+const LOOKS_EMPTY = 'No saved looks yet. Set up your lights the way you like, type a name, and click Save Current Look.';
+let savedLooks = [];
+
+function lookMatches(p, s) {
+  if (!p || !s || p.mode !== s.mode) return false;
+  const close = (a, b) => Math.abs(Number(a) - Number(b)) <= 0.011;
+  const up = (c) => String(c || "").toUpperCase();
+  if (p.brightness != null && Number(p.brightness) !== Number(s.brightness)) return false;
+  if (p.mode === "theme") {
+    if (!!p.use_custom_colors !== !!s.use_custom_colors) return false;
+    if (p.use_custom_colors) {
+      const a = (p.custom_colors || []).slice(0, 2).map(up), b = (s.custom_colors || []).slice(0, 2).map(up);
+      if (a.join(",") !== b.join(",")) return false;
+    } else if (p.theme_id && p.theme_id !== s.theme_id) return false;
+    if (p.style && p.style !== s.style) return false;
+  }
+  if (p.speed != null && !close(p.speed, s.speed)) return false;
+  return true;
+}
+
+function renderLooksActive() {
+  const s = state.current;
+  if (!s) return;
+  let activeName = null;
+  for (const p of savedLooks) { if (lookMatches(p, s)) { activeName = p.name; break; } }
+  document.querySelectorAll("#presetChips .look-chip").forEach((chip) => {
+    const on = chip.dataset.name === activeName;
+    chip.classList.toggle("active", on);
+    const tag = chip.querySelector(".look-active-tag");
+    if (tag) tag.hidden = !on;
+  });
+}
+
 async function loadPresets() {
   const wrap = $("presetChips");
   if (!wrap) return;
   try {
     const res = await api("/api/presets");
     const list = res.presets || [];
-    $("presetCount").textContent = String(list.length);
+    savedLooks = list;
+    if ($("presetCount")) $("presetCount").textContent = String(list.length);
     if (!list.length) {
-      wrap.innerHTML = '<div class="empty-state">No presets yet. Set up your lights, name it, and click Save Current.</div>';
+      wrap.innerHTML = '<div class="empty-state">' + LOOKS_EMPTY + '</div>';
       return;
     }
     wrap.innerHTML = "";
     for (const p of list) {
       const chip = document.createElement("span");
-      chip.className = "preset-chip";
-      const detail = p.mode === "theme" ? (p.theme_id || "") + " / " + (p.style || "") : p.mode;
-      chip.innerHTML = '<button class="preset-apply" title="' + escHtml(detail) + '">' + escHtml(p.name) + '</button><button class="preset-del" title="Delete preset">&times;</button>';
+      chip.className = "preset-chip look-chip";
+      chip.dataset.name = p.name;
+      const sub = p.subtitle || (p.mode === "theme" ? (p.theme_id || "") + " / " + (p.style || "") : p.mode);
+      const sw = (p.swatches && p.swatches.length ? p.swatches : ["#94A3B8", "#475569"]).slice(0, 2);
+      chip.innerHTML =
+        '<button class="preset-apply" title="Apply ' + escHtml(p.name) + '" aria-label="Apply saved look ' + escHtml(p.name) + '">' +
+        '<span class="look-swatch" aria-hidden="true"><i style="background:' + escHtml(sw[0]) + '"></i><i style="background:' + escHtml(sw[1] || sw[0]) + '"></i></span>' +
+        '<span class="look-text"><span class="look-name">' + escHtml(p.name) + ' <em class="look-active-tag" hidden>ACTIVE</em></span>' +
+        '<span class="look-sub">' + escHtml(sub) + '</span></span></button>' +
+        '<button class="preset-del" title="Delete this look" aria-label="Delete saved look ' + escHtml(p.name) + '">&times;</button>';
       chip.querySelector(".preset-apply").addEventListener("click", async () => {
-        await api("/api/presets/" + encodeURIComponent(p.name) + "/apply", { method: "POST" });
-        pollState();
+        try {
+          await api("/api/presets/" + encodeURIComponent(p.name) + "/apply", { method: "POST" });
+          await pollState();
+          renderLooksActive();
+        } catch (e) { console.error("Apply look failed", e); }
       });
-      chip.querySelector(".preset-del").addEventListener("click", async () => {
+      chip.querySelector(".preset-del").addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (!window.confirm('Delete the saved look "' + p.name + '"?')) return;
         await api("/api/presets/" + encodeURIComponent(p.name), { method: "DELETE" });
         loadPresets();
       });
       wrap.appendChild(chip);
     }
+    renderLooksActive();
   } catch (e) { console.error(e); }
 }
 
 async function savePreset() {
-  const name = $("presetName").value.trim();
-  if (!name) { $("presetName").focus(); return; }
-  await api("/api/presets", { method: "POST", body: JSON.stringify({ name }) });
-  $("presetName").value = "";
-  loadPresets();
+  const input = $("presetName");
+  const name = input.value.trim();
+  if (!name) { input.focus(); input.classList.add("needs-name"); setTimeout(() => input.classList.remove("needs-name"), 1200); return; }
+  try {
+    await api("/api/presets", { method: "POST", body: JSON.stringify({ name }) });
+    input.value = "";
+    await loadPresets();
+  } catch (e) { console.error("Save look failed", e); }
 }
 
 // ---- auto profiles

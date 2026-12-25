@@ -771,3 +771,25 @@ input[type="range"] {
   .sched-row select { grid-column: 1 / -1; }
 }
 
+
+/* ==================================================================== Lighter v2.3: Your Saved Looks */
+.saved-looks { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-hi); }
+.saved-looks-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.saved-looks-head h3 { margin: 0; font-size: 1rem; }
+.saved-looks-head .hint { font-size: 0.8rem; }
+.saved-looks-form input { flex: 1 1 260px; min-width: 0; }
+.saved-looks-form input.needs-name { border-color: #f87171 !important; box-shadow: 0 0 0 2px rgba(248,113,113,0.25); }
+.looks-chips { gap: 10px; }
+.look-chip { border-radius: 14px; align-items: stretch; transition: border-color .15s, box-shadow .15s; }
+.look-chip .preset-apply { display: inline-flex; align-items: center; gap: 10px; padding: 8px 12px; text-align: left; }
+.look-swatch { position: relative; width: 26px; height: 26px; flex: 0 0 26px; border-radius: 50%; overflow: hidden; border: 1px solid rgba(255,255,255,0.25); display: inline-block; }
+.look-swatch i { position: absolute; top: 0; bottom: 0; width: 50%; }
+.look-swatch i:first-child { left: 0; }
+.look-swatch i:last-child { right: 0; }
+.look-text { display: flex; flex-direction: column; line-height: 1.2; }
+.look-name { font-weight: 700; font-size: 0.92rem; }
+.look-sub { font-size: 0.74rem; color: var(--muted); font-weight: 500; margin-top: 2px; }
+.look-active-tag { font-style: normal; font-size: 0.62rem; letter-spacing: .06em; padding: 1px 6px; border-radius: 999px; background: rgba(0,240,255,0.18); color: var(--accent); margin-left: 4px; vertical-align: middle; }
+.look-chip.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 14px rgba(0,240,255,0.25); }
+.look-chip.active .preset-apply { background: rgba(0,240,255,0.10); }
+.look-chip .preset-del { font-size: 1.1rem; padding: 6px 12px; }

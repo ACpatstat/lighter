@@ -9,10 +9,27 @@ Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 800
 
+# v2.3: trim OpenRGB session logs - keep only the newest 3 (OpenRGB is stopped here, so none are locked)
+function Remove-OldOpenRgbLogs {
+    param([string]$LogDir = (Join-Path $env:APPDATA "OpenRGB\logs"), [int]$Keep = 3)
+    if (-not (Test-Path -LiteralPath $LogDir)) { return }
+    $logs = @(Get-ChildItem -LiteralPath $LogDir -Filter "*.log" -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending)
+    $deleted = 0; $skipped = 0
+    if ($logs.Count -gt $Keep) {
+        foreach ($f in ($logs | Select-Object -Skip $Keep)) {
+            try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $deleted++ }
+            catch { $skipped++ }  # locked by a running OpenRGB: skip silently
+        }
+    }
+    Write-Host ("OpenRGB log prune: found " + $logs.Count + ", deleted " + $deleted + ", skipped(locked) " + $skipped + ", keeping latest " + $Keep)
+}
+try { Remove-OldOpenRgbLogs } catch { Write-Host "OpenRGB log prune skipped: $_" }
+
 $OpenRgb = Join-Path $AppDir "vendor\OpenRGB\OpenRGB.exe"
 if (Test-Path $OpenRgb) {
     Write-Host "Starting OpenRGB minimized in server mode..."
-    Start-Process -FilePath $OpenRgb -ArgumentList "--server --startminimized --noautoconnect" -WorkingDirectory (Split-Path $OpenRgb)
+    Start-Process -FilePath $OpenRgb -ArgumentList "--server --startminimized --noautoconnect --loglevel 1" -WorkingDirectory (Split-Path $OpenRgb)
 }
 
 Write-Host "Waiting for OpenRGB to finish scanning all RGB devices..."
