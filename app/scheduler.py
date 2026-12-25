@@ -62,11 +62,16 @@ class DailyScheduler:
         apply_target: Callable[[str], Dict[str, Any]],
         preset_name: Optional[Callable[[str], str]] = None,
         interval: float = CHECK_INTERVAL_S,
+        validate_target: Optional[Callable[[str], str]] = None,
+        options: Optional[Callable[[], Dict[str, Any]]] = None,
     ) -> None:
         self.path = Path(state_dir) / "schedule.json"
         self.apply_target = apply_target
         self.preset_name = preset_name or (lambda p: p)
         self.interval = float(interval)
+        # v2.4: optional validator (normalizes + rejects unknown targets) and option lists for the UI.
+        self.validate_target = validate_target
+        self.options = options
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -131,6 +136,13 @@ class DailyScheduler:
             if strict:
                 raise ValueError("Each schedule rule needs a preset")
             return None
+        if self.validate_target is not None:
+            try:
+                preset = self.validate_target(preset)
+            except ValueError:
+                if strict:
+                    raise
+                # Keep a stored rule whose saved look was deleted; it is skipped gracefully when due.
         rid = str(raw.get("id") or "").strip()[:40] or uuid.uuid4().hex[:8]
         label = str(raw.get("label") or "").strip()[:40]
         return {
@@ -158,15 +170,18 @@ class DailyScheduler:
         when, rule = best
         day = "Today" if when.date() == now.date() else "Tomorrow"
         name = self.preset_name(rule["preset"])
+        label = rule.get("label") or name
+        if label.startswith(("preset:", "saved:")):
+            label = name
         return {
             "rule_id": rule["id"],
             "time": rule["time"],
             "preset": rule["preset"],
             "preset_name": name,
-            "label": rule.get("label") or name,
+            "label": label,
             "at": when.isoformat(timespec="minutes"),
             "in_minutes": int((when - now).total_seconds() // 60),
-            "human": "%s at %s \u2192 %s" % (day, friendly_time(rule["time"]), rule.get("label") or name),
+            "human": "%s at %s \u2192 %s" % (day, friendly_time(rule["time"]), label),
         }
 
     def status(self, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -184,7 +199,7 @@ class DailyScheduler:
                 next_text = "Next: " + nxt["human"]
             else:
                 next_text = "No schedule times are turned on"
-            return {
+            out = {
                 "enabled": self.enabled,
                 "rules": rules,
                 "next_run": nxt,
@@ -194,6 +209,12 @@ class DailyScheduler:
                 "local_time": now.strftime("%Y-%m-%d %H:%M"),
                 "check_interval_s": self.interval,
             }
+            if self.options is not None:
+                try:
+                    out.update(self.options())
+                except Exception as exc:
+                    logger.warning("Could not list schedule options: %s", exc)
+            return out
 
     # ------------------------------------------------------------- updates
     def update(self, payload: Dict[str, Any]) -> Dict[str, Any]:

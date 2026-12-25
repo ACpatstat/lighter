@@ -57,13 +57,37 @@ engine.frame_listeners.append(external_leds.push)
 
 
 # ------------------------------------------------------------------ v2.2: quick presets + daily schedule
+SAVED_PREFIXES = ("preset:", "saved:")
+
+
+def _saved_look_name(target: str) -> Optional[str]:
+    # v2.4: "preset:<name>" (canonical) or legacy "saved:<name>" -> <name>; None if not a saved-look ref.
+    t = str(target or "").strip()
+    low = t.lower()
+    for pre in SAVED_PREFIXES:
+        if low.startswith(pre):
+            return t[len(pre):].strip()
+    return None
+
+
+def _find_saved_look(name: str) -> Optional[str]:
+    # Exact match first, then case-insensitive.
+    if presets.get(name) is not None:
+        return name
+    for p in presets.list().get("presets", []):
+        if str(p.get("name", "")).lower() == name.lower():
+            return str(p["name"])
+    return None
+
+
 def _preset_display_name(target: str) -> str:
     t = str(target or "").strip()
+    saved = _saved_look_name(t)
+    if saved is not None:
+        return _find_saved_look(saved) or saved
     qid = quick_presets.normalize_id(t[6:] if t.lower().startswith("quick:") else t)
-    if qid and not t.lower().startswith(("saved:", "theme:")):
+    if qid and not t.lower().startswith("theme:"):
         return str(quick_presets.QUICK_BY_ID[qid]["name"])
-    if t.lower().startswith("saved:"):
-        return t[6:]
     if t.lower().startswith("theme:"):
         tid = t[6:]
         return str(THEMES_BY_ID.get(tid, {}).get("name", tid))
@@ -74,18 +98,25 @@ def _preset_display_name(target: str) -> str:
     return t
 
 
+def _apply_saved_look(name: str) -> Dict[str, Any]:
+    real = _find_saved_look(name)
+    preset = presets.get(real) if real else None
+    if preset is None:
+        # Graceful: the saved look was deleted after the schedule was set. Leave the lights as they are.
+        logging.getLogger("lighter.schedule").info("Daily Schedule: saved look '%s' no longer exists; skipped", name)
+        return {"ok": False, "skipped": True, "reason": "Saved look not found: " + name}
+    return engine.update_settings(PresetStore.to_settings(preset))
+
+
 def apply_schedule_target(target: str) -> Dict[str, Any]:
-    # Apply a quick preset, a saved preset ("saved:Name" or bare name) or a theme ("theme:id" or bare id).
+    # Apply a quick preset, a saved look ("preset:Name", "saved:Name" or bare name) or a theme.
     t = str(target or "").strip()
     low = t.lower()
     if low.startswith("quick:"):
         return quick_presets.apply(engine, t[6:])
-    if low.startswith("saved:"):
-        name = t[6:]
-        preset = presets.get(name)
-        if preset is None:
-            raise KeyError("Saved preset not found: " + name)
-        return engine.update_settings(PresetStore.to_settings(preset))
+    saved = _saved_look_name(t)
+    if saved is not None:
+        return _apply_saved_look(saved)
     if low.startswith("theme:"):
         tid = t[6:]
         if tid not in THEMES_BY_ID:
@@ -93,17 +124,54 @@ def apply_schedule_target(target: str) -> Dict[str, Any]:
         return engine.update_settings({"mode": "theme", "theme_id": tid})
     if quick_presets.normalize_id(t):
         return quick_presets.apply(engine, t)
-    preset = presets.get(t)
-    if preset is not None:
-        return engine.update_settings(PresetStore.to_settings(preset))
+    if _find_saved_look(t):
+        return _apply_saved_look(t)
     if t in THEMES_BY_ID:
         return engine.update_settings({"mode": "theme", "theme_id": t})
     raise KeyError("Unknown preset: " + t)
 
 
+def validate_schedule_target(target: str) -> str:
+    """Normalize a schedule target; raise ValueError if it is not a known quick preset or saved look."""
+    t = str(target or "").strip()
+    low = t.lower()
+    saved = _saved_look_name(t)
+    if saved is not None:
+        if not saved:
+            raise ValueError("Pick a saved look for this schedule time")
+        real = _find_saved_look(saved)
+        # A look deleted after it was scheduled stays stored (shown as missing, skipped when due).
+        return "preset:" + (real or saved)
+    if low.startswith("quick:"):
+        t = t[6:]
+    qid = quick_presets.normalize_id(t)
+    if qid:
+        return str(qid)
+    if low.startswith("theme:") and t[6:] in THEMES_BY_ID:
+        return t  # legacy theme targets stay valid
+    real = _find_saved_look(t)
+    if real is not None:
+        return "preset:" + real
+    if t in THEMES_BY_ID:
+        return t
+    raise ValueError("Unknown schedule preset: " + t + " (choose a Quick Preset or one of Your Saved Looks)")
+
+
+def schedule_options() -> Dict[str, Any]:
+    quick = [{"id": p["id"], "value": p["id"], "name": p["name"]} for p in quick_presets.QUICK_PRESETS]
+    looks = [{"name": p["name"], "value": "preset:" + p["name"]} for p in presets.list().get("presets", [])]
+    return {"quick_presets": quick, "saved_looks": looks}
+
+
 from .themes import THEMES_BY_ID  # noqa: E402
 
-scheduler = DailyScheduler(STATE_DIR, apply_target=apply_schedule_target, preset_name=_preset_display_name)
+scheduler = DailyScheduler(
+    STATE_DIR,
+    apply_target=apply_schedule_target,
+    preset_name=_preset_display_name,
+    validate_target=validate_schedule_target,
+    options=schedule_options,
+)
 
 _usb_log = logging.getLogger("lighter.usb_watcher")
 
@@ -225,7 +293,7 @@ def start_syswatch_watcher() -> None:
     _syswatch_thread.start()
 
 
-app = FastAPI(title="Lighter", version="2.3.0", lifespan=lifespan)
+app = FastAPI(title="Lighter", version="2.4.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -295,7 +363,7 @@ def health() -> Dict[str, Any]:
     return {
         "ok": True,
         "app": "Lighter",
-        "version": "2.3.0",
+        "version": "2.4.0",
         "openrgb": bridge.status(),
         "syswatch_watcher": syswatch_status,
     }
@@ -337,7 +405,7 @@ def get_state() -> Dict[str, Any]:
     state["active_quick_preset_name"] = (
         str(quick_presets.QUICK_BY_ID[active_qp]["name"]) if active_qp else None
     )
-    state["version"] = "2.3.0"
+    state["version"] = "2.4.0"
     state["usb_watcher"] = usb_watcher.status()
     state["logging"] = logging_status()
     return state
@@ -362,6 +430,30 @@ def rescan_devices(auto_launch: bool = True) -> Dict[str, Any]:
     return {
         "openrgb": bridge.status(),
         "devices": bridge.list_devices(),
+    }
+
+
+# ------------------------------------------------------------------ v2.4: one-click Re-Sync All Lights
+@app.post("/api/devices/resync")
+def resync_devices() -> Dict[str, Any]:
+    """Full OpenRGB reconnect/rescan, Direct mode on every enabled device, then re-apply the active lighting."""
+    bridge.connect(auto_launch=True)
+    bridge.reapply_direct_mode()
+    # The engine loop runs ~16 FPS; give it a moment to resend the active mode/theme/colors.
+    time.sleep(0.25)
+    devices = bridge.list_devices()
+    enabled = [d for d in devices if d.get("enabled", True)]
+    direct = [d for d in enabled if d.get("direct_ready") and not d.get("error")]
+    st = engine.get_state()
+    return {
+        "ok": bool(bridge.status().get("connected")),
+        "device_count": len(devices),
+        "enabled_count": len(enabled),
+        "direct_count": len(direct),
+        "devices": devices,
+        "openrgb": bridge.status(),
+        "active": {"mode": st.get("mode"), "theme_id": st.get("theme_id"), "style": st.get("style"),
+                   "brightness": st.get("brightness")},
     }
 
 

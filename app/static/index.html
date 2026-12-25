@@ -50,6 +50,17 @@
       </button>
     </section>
 
+    <!-- v2.4 Connected RGB Devices -->
+    <section class="card device-strip-card" id="deviceStripCard">
+      <div class="card-head device-strip-head">
+        <h2>Connected RGB Devices</h2>
+        <span class="status-pill off" id="deviceStripPill">Checking&hellip;</span>
+        <button class="btn btn-small btn-primary" id="resyncAllBtn" title="Reconnect every RGB device and put them back in sync">&#8635; Re-Sync All Lights</button>
+        <span class="hint" id="resyncResult" aria-live="polite"></span>
+      </div>
+      <div class="device-strip" id="deviceStrip"><div class="empty-state">Looking for your RGB devices&hellip;</div></div>
+    </section>
+
     <!-- v2.2 One-Click Quick Presets -->
     <section class="card quick-card" id="quickPresetsCard">
       <div class="card-head">

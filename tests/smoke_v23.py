@@ -51,7 +51,7 @@ check("restart_and_sync.ps1 prunes to latest 3", "Remove-OldOpenRgbLogs" in ps a
 check("launch_lighter.vbs delegates to launch_lighter.bat", "launch_lighter.bat" in (ROOT / "launch_lighter.vbs").read_text())
 
 # ---- server round trip
-PORT = 8799
+PORT = int(os.environ.get("LIGHTER_SMOKE_PORT", "8799"))
 env = dict(os.environ)
 proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(PORT)],
                         cwd=str(ROOT), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -78,8 +78,8 @@ try:
         except Exception:
             time.sleep(0.5)
     st = req("/api/state")
-    check("/api/state version 2.3.0", st.get("version") == "2.3.0", st.get("version"))
-    check("/api/health version 2.3.0", req("/api/health").get("version") == "2.3.0")
+    check("/api/state version >= 2.3.0", tuple(map(int, str(st.get("version")).split("."))) >= (2, 3, 0), st.get("version"))
+    check("/api/health version >= 2.3.0", tuple(map(int, str(req("/api/health").get("version")).split("."))) >= (2, 3, 0))
     html = raw("/")
     check("GET / serves Save Current Look UI", "Save Current Look" in html and "Your Saved Looks" in html
           and "Name this look (e.g. Late Night Chill)" in html and html.count('id="presetName"') == 1)

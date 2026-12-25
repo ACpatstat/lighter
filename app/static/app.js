@@ -513,6 +513,8 @@ async function loadPresets() {
     const res = await api("/api/presets");
     const list = res.presets || [];
     savedLooks = list;
+    v22.savedPresets = list;
+    try { refreshScheduleDropdowns(); } catch (e) { console.error(e); }
     if ($("presetCount")) $("presetCount").textContent = String(list.length);
     if (!list.length) {
       wrap.innerHTML = '<div class="empty-state">' + LOOKS_EMPTY + '</div>';
@@ -930,12 +932,32 @@ async function loadQuickPresets() {
 
 // ---- daily schedule
 function schedulePresetOptions(selected) {
-  const opts = [];
-  for (const q of v22.quick) opts.push({ v: q.id, t: q.name });
-  for (const p of v22.savedPresets) opts.push({ v: "saved:" + p.name, t: "Saved: " + p.name });
-  for (const t of state.themes || []) opts.push({ v: "theme:" + t.id, t: "Theme: " + t.name });
-  if (selected && !opts.some((o) => o.v === selected)) opts.push({ v: selected, t: selected });
-  return opts.map((o) => '<option value="' + escHtml(o.v) + '"' + (o.v === selected ? " selected" : "") + ">" + escHtml(o.t) + "</option>").join("");
+  // v2.4: grouped dropdown - Quick Presets + Your Saved Looks (saved looks use "preset:<name>").
+  const quickIds = new Set(v22.quick.map((q) => q.id));
+  const lookNames = v22.savedPresets.map((p) => p.name);
+  let sel = selected || "";
+  if (sel.toLowerCase().startsWith("saved:")) sel = "preset:" + sel.slice(6);
+  else if (!quickIds.has(sel) && lookNames.includes(sel)) sel = "preset:" + sel;
+  const opt = (v, t, chosen) => '<option value="' + escHtml(v) + '"' + (chosen ? " selected" : "") + ">" + escHtml(t) + "</option>";
+  let html = '<optgroup label="Quick Presets">' +
+    v22.quick.map((q) => opt(q.id, q.name, q.id === sel || ("quick:" + q.id) === sel)).join("") + "</optgroup>";
+  let looks = lookNames.map((n) => opt("preset:" + n, n, sel === "preset:" + n)).join("");
+  let matched = quickIds.has(sel) || quickIds.has(sel.replace(/^quick:/, "")) || lookNames.some((n) => sel === "preset:" + n);
+  if (sel && !matched) {
+    const friendly = sel.replace(/^(preset:|saved:|theme:)/, "");
+    const missing = sel.startsWith("preset:") || sel.startsWith("saved:");
+    looks += opt(sel, missing ? friendly + " (deleted look)" : friendly, true);
+  }
+  html += '<optgroup label="Your Saved Looks">' + (looks || '<option disabled>No saved looks yet</option>') + "</optgroup>";
+  return html;
+}
+
+function refreshScheduleDropdowns() {
+  // Called whenever a look is saved or deleted: rebuild options, keeping the current (even unsaved) choices.
+  document.querySelectorAll("#scheduleRows .sched-preset").forEach((selEl) => {
+    const cur = selEl.value;
+    selEl.innerHTML = schedulePresetOptions(cur);
+  });
 }
 
 function renderScheduleRows(rules) {
@@ -1059,3 +1081,86 @@ function bindV22() {
 }
 bindV22();
 
+
+
+// ==================================================================== Lighter v2.4: Connected RGB Devices
+function deviceIsDirect(d) {
+  const mode = String(d.active_mode || "").toLowerCase();
+  return !!d.direct_ready && !d.error && (!mode || ["direct", "static", "custom"].includes(mode));
+}
+
+function renderDeviceStrip(s) {
+  const wrap = $("deviceStrip");
+  const pill = $("deviceStripPill");
+  if (!wrap || !pill) return;
+  const devices = s.devices || [];
+  const orgb = s.openrgb || {};
+  if (!devices.length) {
+    pill.textContent = orgb.connected ? "0 devices" : "Preview Mode";
+    pill.className = "status-pill off";
+    wrap.innerHTML = '<div class="empty-state">' + (orgb.connected
+      ? "No RGB devices detected yet. Click Re-Sync All Lights."
+      : "OpenRGB is not connected yet. Click Re-Sync All Lights to reconnect.") + "</div>";
+    return;
+  }
+  const good = devices.filter((d) => d.enabled !== false && deviceIsDirect(d)).length;
+  pill.textContent = good + "/" + devices.length + " Connected";
+  pill.className = "status-pill " + (good === devices.length ? "on" : "off");
+  wrap.innerHTML = "";
+  for (const d of devices) {
+    const off = d.enabled === false;
+    const direct = deviceIsDirect(d);
+    const chip = document.createElement("span");
+    chip.className = "dev-pill" + (off ? " off" : direct ? "" : " warn");
+    const mode = off ? "Off" : (d.active_mode || (direct ? "Direct" : "Not synced"));
+    chip.title = d.name + " - " + (off ? "turned off" : direct ? "synced (Direct mode)" : "not in Direct mode - try Re-Sync All Lights");
+    chip.innerHTML = '<span class="dev-dot"></span><span class="dev-name">' + escHtml(d.name) + '</span>' +
+      '<span class="dev-leds">' + Number(d.led_count || 0) + ' LEDs</span>' +
+      '<span class="dev-mode">' + escHtml(mode) + "</span>";
+    wrap.appendChild(chip);
+  }
+}
+
+async function resyncAllLights() {
+  const btn = $("resyncAllBtn");
+  const out = $("resyncResult");
+  if (!btn || btn.classList.contains("busy")) return;
+  btn.classList.add("busy");
+  btn.disabled = true;
+  const label = btn.innerHTML;
+  btn.textContent = "Re-syncing…";
+  out.className = "hint";
+  out.textContent = "";
+  try {
+    const res = await api("/api/devices/resync", { method: "POST" });
+    const devices = res.devices || [];
+    const good = devices.filter((d) => d.enabled !== false && deviceIsDirect(d)).length;
+    if (res.ok && devices.length && good === devices.length) {
+      out.className = "hint ok";
+      out.textContent = good + "/" + devices.length + " synced!";
+    } else if (res.ok) {
+      out.className = "hint bad";
+      out.textContent = good + "/" + devices.length + " synced - check the amber devices";
+    } else {
+      out.className = "hint bad";
+      out.textContent = "OpenRGB did not respond. Try again in a moment.";
+    }
+    renderDeviceStrip({ devices, openrgb: res.openrgb });
+    await pollState();
+  } catch (e) {
+    out.className = "hint bad";
+    out.textContent = "Re-sync failed. Try again.";
+  } finally {
+    btn.classList.remove("busy");
+    btn.disabled = false;
+    btn.innerHTML = label;
+    setTimeout(() => { out.textContent = ""; }, 6000);
+  }
+}
+
+const _renderStateV23 = renderState;
+renderState = function (s) {
+  _renderStateV23(s);
+  try { renderDeviceStrip(s); } catch (e) { console.error(e); }
+};
+$("resyncAllBtn")?.addEventListener("click", resyncAllLights);
