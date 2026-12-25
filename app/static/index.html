@@ -28,6 +28,39 @@
       </div>
     </header>
 
+    <!-- v2.2 Live Status Strip -->
+    <section class="status-strip" id="statusStrip" aria-live="polite">
+      <div class="spill spill-live" id="livePill" title="Connection to Lighter">
+        <span class="live-dot" id="liveDot"></span>
+        <span id="liveText">Connecting&hellip;</span>
+      </div>
+      <div class="spill" id="rgbPill" title="RGB devices ready in Direct mode">
+        <span class="live-dot idle" id="rgbDot"></span>
+        <span id="rgbText">RGB devices&hellip;</span>
+        <span class="spill-sub" id="rgbSub"></span>
+      </div>
+      <div class="spill" id="nowPill" title="What your lights are doing right now">
+        <span class="spill-sub">Now:</span>
+        <strong id="nowText">&mdash;</strong>
+      </div>
+      <button class="spill spill-remote hidden" id="remoteUrlPill" title="Click to copy your Lighter Remote address">
+        <span class="spill-sub">Remote:</span>
+        <span id="remoteUrlText"></span>
+        <span class="spill-copy" id="remoteUrlCopy">copy</span>
+      </button>
+    </section>
+
+    <!-- v2.2 One-Click Quick Presets -->
+    <section class="card quick-card" id="quickPresetsCard">
+      <div class="card-head">
+        <h2>Quick Presets</h2>
+        <span class="hint" id="quickActiveText">Tap one to change all your lights instantly</span>
+      </div>
+      <div class="quick-grid" id="quickGrid">
+        <div class="empty-state">Loading quick presets&hellip;</div>
+      </div>
+    </section>
+
     <!-- Live RGB Preview Bar -->
     <section class="card preview-card">
       <div class="preview-header">
@@ -251,6 +284,26 @@
           <div class="alert-log" id="alertLog">
             <div class="empty-state">No alerts yet. External apps like SysWatch v2 can flash your lights anytime.</div>
           </div>
+        </section>
+
+        <!-- v2.2 Daily Schedule -->
+        <section class="card" id="scheduleCard">
+          <div class="card-head">
+            <h2>Daily Schedule</h2>
+            <div class="sched-toggle">
+              <span class="status-pill off" id="schedulePill">Off</span>
+              <label class="switch" title="Turn the Daily Schedule on or off"><input type="checkbox" id="scheduleToggle" /><span></span></label>
+            </div>
+          </div>
+          <p class="hint">Optional. When On, Lighter changes your lights by itself at the times below. It stays Off until you turn it on.</p>
+          <div class="sched-rows" id="scheduleRows"></div>
+          <div class="v21-actions sched-actions">
+            <button class="btn btn-small" id="scheduleAddBtn">+ Add Time</button>
+            <button class="btn btn-small btn-primary" id="scheduleSaveBtn">Save Schedule</button>
+            <span class="hint" id="scheduleSaveResult"></span>
+          </div>
+          <div class="sched-next" id="scheduleNext">Next: &mdash;</div>
+          <div class="hint" id="scheduleLast"></div>
         </section>
 
         <!-- Global Shortcuts -->

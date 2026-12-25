@@ -36,6 +36,8 @@ from .external_leds import ExternalLEDBridge
 from .hotkeys import HotkeyManager
 from .openrgb_bridge import OpenRGBBridge
 from .presets import PresetStore
+from . import quick_presets
+from .scheduler import DailyScheduler
 from .telemetry import TelemetryReader
 from .themes import THEMES
 
@@ -52,6 +54,56 @@ app_profiles = AppProfileWatcher(STATE_DIR, apply_settings=engine.update_setting
 engine.frame_listeners.append(external_leds.push)
 
 
+# ------------------------------------------------------------------ v2.2: quick presets + daily schedule
+def _preset_display_name(target: str) -> str:
+    t = str(target or "").strip()
+    qid = quick_presets.normalize_id(t[6:] if t.lower().startswith("quick:") else t)
+    if qid and not t.lower().startswith(("saved:", "theme:")):
+        return str(quick_presets.QUICK_BY_ID[qid]["name"])
+    if t.lower().startswith("saved:"):
+        return t[6:]
+    if t.lower().startswith("theme:"):
+        tid = t[6:]
+        return str(THEMES_BY_ID.get(tid, {}).get("name", tid))
+    if presets.get(t) is not None:
+        return t
+    if t in THEMES_BY_ID:
+        return str(THEMES_BY_ID[t].get("name", t))
+    return t
+
+
+def apply_schedule_target(target: str) -> Dict[str, Any]:
+    # Apply a quick preset, a saved preset ("saved:Name" or bare name) or a theme ("theme:id" or bare id).
+    t = str(target or "").strip()
+    low = t.lower()
+    if low.startswith("quick:"):
+        return quick_presets.apply(engine, t[6:])
+    if low.startswith("saved:"):
+        name = t[6:]
+        preset = presets.get(name)
+        if preset is None:
+            raise KeyError("Saved preset not found: " + name)
+        return engine.update_settings(PresetStore.to_settings(preset))
+    if low.startswith("theme:"):
+        tid = t[6:]
+        if tid not in THEMES_BY_ID:
+            raise KeyError("Theme not found: " + tid)
+        return engine.update_settings({"mode": "theme", "theme_id": tid})
+    if quick_presets.normalize_id(t):
+        return quick_presets.apply(engine, t)
+    preset = presets.get(t)
+    if preset is not None:
+        return engine.update_settings(PresetStore.to_settings(preset))
+    if t in THEMES_BY_ID:
+        return engine.update_settings({"mode": "theme", "theme_id": t})
+    raise KeyError("Unknown preset: " + t)
+
+
+from .themes import THEMES_BY_ID  # noqa: E402
+
+scheduler = DailyScheduler(STATE_DIR, apply_target=apply_schedule_target, preset_name=_preset_display_name)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     bridge.connect(auto_launch=True)
@@ -63,9 +115,11 @@ async def lifespan(_app: FastAPI):
     hotkeys.start()
     external_leds.start()
     app_profiles.start()
+    scheduler.start()
     try:
         yield
     finally:
+        scheduler.stop()
         app_profiles.stop()
         external_leds.stop()
         hotkeys.stop()
@@ -141,7 +195,7 @@ def start_syswatch_watcher() -> None:
     _syswatch_thread.start()
 
 
-app = FastAPI(title="Lighter", version="2.1.0", lifespan=lifespan)
+app = FastAPI(title="Lighter", version="2.2.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -211,7 +265,7 @@ def health() -> Dict[str, Any]:
     return {
         "ok": True,
         "app": "Lighter",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "openrgb": bridge.status(),
         "syswatch_watcher": syswatch_status,
     }
@@ -228,6 +282,32 @@ def get_state() -> Dict[str, Any]:
         remote = {"local_url": "http://127.0.0.1:8742", "tailscale_url": None, "tailscale_bound": False}
     state["tailscale_url"] = remote.get("tailscale_url")
     state["remote"] = remote
+    # v2.2: live status strip fields (same payload locally and over Tailscale)
+    devices = state.get("devices") or []
+    total = len(devices)
+    ready = sum(1 for d in devices if d.get("direct_ready") and not d.get("error"))
+    synced = sum(1 for d in devices if d.get("enabled", True))
+    orgb = state.get("openrgb") or {}
+    if orgb.get("connected") and total:
+        rgb_label = "%d/%d RGB Ready" % (ready, total)
+    elif orgb.get("connected"):
+        rgb_label = "0 RGB devices"
+    else:
+        rgb_label = "Preview Mode"
+    active_qp = quick_presets.detect_active(state)
+    state["rgb_status"] = {
+        "ready": ready,
+        "total": total,
+        "synced": synced,
+        "label": rgb_label,
+        "openrgb_connected": bool(orgb.get("connected")),
+        "openrgb_label": ("OpenRGB connected" if orgb.get("connected") else "OpenRGB offline (Preview Mode)"),
+    }
+    state["active_quick_preset"] = active_qp
+    state["active_quick_preset_name"] = (
+        str(quick_presets.QUICK_BY_ID[active_qp]["name"]) if active_qp else None
+    )
+    state["version"] = "2.2.0"
     return state
 
 
@@ -508,6 +588,47 @@ def syswatch_test_flash() -> Dict[str, Any]:
         "duration_s": 2.0,
         "restores_to": {"mode": before.get("mode"), "theme_id": before.get("theme_id"), "style": before.get("style")},
     }
+
+
+
+# ------------------------------------------------------------------ v2.2: one-click quick presets
+@app.get("/api/quick-presets")
+def get_quick_presets() -> Dict[str, Any]:
+    return quick_presets.public_list(engine.get_state())
+
+
+@app.post("/api/quick-presets/{preset_id}/apply")
+def apply_quick_preset(preset_id: str) -> Dict[str, Any]:
+    try:
+        res = quick_presets.apply(engine, preset_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Quick preset not found")
+    res["active"] = quick_presets.detect_active(engine.get_state())
+    return res
+
+
+# ------------------------------------------------------------------ v2.2: optional daily schedule (off by default)
+class ScheduleUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    rules: Optional[List[Dict[str, Any]]] = None
+    add: Optional[Dict[str, Any]] = None
+    update: Optional[Dict[str, Any]] = None
+    remove: Optional[str] = None
+
+
+@app.get("/api/schedule")
+def get_schedule() -> Dict[str, Any]:
+    return scheduler.status()
+
+
+@app.post("/api/schedule")
+def update_schedule(body: ScheduleUpdate) -> Dict[str, Any]:
+    try:
+        return scheduler.update(body.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Schedule rule not found: " + str(exc).strip("'"))
 
 
 def run() -> None:

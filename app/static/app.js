@@ -740,3 +740,271 @@ function bindV21() {
   setInterval(loadAutoStart, 10000);
 }
 bindV21();
+
+// ==================================================================== Lighter v2.2
+const v22 = {
+  quick: [],
+  schedule: null,
+  schedDirty: false,
+  pollFails: 0,
+  savedPresets: [],
+  themes: [],
+};
+
+function v22IsLocalHost() {
+  const h = (location.hostname || "").toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]" || h === "";
+}
+
+function v22IsTailscaleHost() {
+  const h = location.hostname || "";
+  const m = h.match(/^100\.(\d+)\./);
+  if (m) { const n = Number(m[1]); return n >= 64 && n <= 127; }
+  return /\.ts\.net$/i.test(h);
+}
+
+function renderLiveConnection() {
+  const pill = $("livePill");
+  if (!pill) return;
+  const dot = $("liveDot");
+  const text = $("liveText");
+  pill.classList.remove("reconnecting", "down");
+  if (v22.pollFails === 0) {
+    dot.className = "live-dot ok";
+    text.textContent = v22IsLocalHost() ? "Live \u2022 Local" : (v22IsTailscaleHost() ? "Live \u2022 Remote (Tailscale)" : "Live \u2022 Remote");
+    pill.title = "Connected to Lighter at " + location.host;
+  } else {
+    dot.className = "live-dot " + (v22.pollFails >= 4 ? "bad" : "warn");
+    pill.classList.add(v22.pollFails >= 4 ? "down" : "reconnecting");
+    text.textContent = "Reconnecting\u2026";
+    pill.title = "Lost connection to Lighter. Retrying automatically.";
+  }
+}
+
+function renderStatusStrip(s) {
+  if (!$("statusStrip")) return;
+  renderLiveConnection();
+  const rgb = s.rgb_status || {};
+  const devs = s.devices || [];
+  const total = rgb.total ?? devs.length;
+  const ready = rgb.ready ?? devs.filter((d) => d.direct_ready && !d.error).length;
+  $("rgbText").textContent = rgb.label || (total ? ready + "/" + total + " RGB Ready" : "Preview Mode");
+  $("rgbSub").textContent = rgb.openrgb_label || ((s.openrgb || {}).connected ? "OpenRGB connected" : "OpenRGB offline");
+  $("rgbDot").className = "live-dot " + (total && ready === total ? "ok" : (total ? "warn" : "idle"));
+
+  const modeNames = { theme: "Themes", ambient: "Ambient Screen Sync", pc_status: "Live PC Status", audio: "Audio Reactive" };
+  let now;
+  if (s.active_quick_preset_name) {
+    now = s.active_quick_preset_name + " preset";
+  } else if (s.mode === "theme") {
+    const t = (state.themes || []).find((x) => x.id === s.theme_id);
+    now = (s.use_custom_colors ? "Custom colors" : (t ? t.name : s.theme_id)) + " \u00b7 " + (s.style || "");
+  } else {
+    now = modeNames[s.mode] || s.mode;
+  }
+  if (s.alert_active) now = "Alert flash";
+  $("nowText").textContent = now + " \u00b7 " + (s.brightness ?? "--") + "%";
+
+  const rp = $("remoteUrlPill");
+  if (s.tailscale_url) {
+    rp.classList.remove("hidden");
+    $("remoteUrlText").textContent = s.tailscale_url;
+    rp.dataset.url = s.tailscale_url;
+  } else {
+    rp.classList.add("hidden");
+  }
+  renderQuickActive(s.active_quick_preset ?? null);
+}
+
+const _pollStateV21 = pollState;
+pollState = async function () {
+  try {
+    const s = await api("/api/state");
+    v22.pollFails = 0;
+    renderState(s);
+  } catch (e) {
+    v22.pollFails += 1;
+    renderLiveConnection();
+  }
+};
+
+const _renderStateV21 = renderState;
+renderState = function (s) {
+  _renderStateV21(s);
+  try { renderStatusStrip(s); } catch (e) { console.error(e); }
+};
+
+// ---- quick presets
+function renderQuickActive(activeId) {
+  document.querySelectorAll("#quickGrid .quick-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.id === activeId);
+    b.setAttribute("aria-pressed", b.dataset.id === activeId ? "true" : "false");
+  });
+  const txt = $("quickActiveText");
+  if (txt) {
+    const q = v22.quick.find((x) => x.id === activeId);
+    txt.textContent = q ? "Active: " + q.name : "Tap one to change all your lights instantly";
+  }
+}
+
+async function loadQuickPresets() {
+  const grid = $("quickGrid");
+  if (!grid) return;
+  try {
+    const res = await api("/api/quick-presets");
+    v22.quick = res.quick_presets || [];
+    grid.innerHTML = "";
+    for (const q of v22.quick) {
+      const b = document.createElement("button");
+      b.className = "quick-btn";
+      b.dataset.id = q.id;
+      b.title = q.description || q.name;
+      const sw = (q.swatches || []).map((c) => '<i style="background:' + escHtml(c) + '"></i>').join("");
+      b.innerHTML = '<span class="q-active-tag">ACTIVE</span><span class="q-icon">' + escHtml(q.icon || "") + '</span>' +
+        '<span class="q-name">' + escHtml(q.name) + '</span><span class="q-desc">' + escHtml(q.description || "") + '</span>' +
+        '<span class="q-swatches">' + sw + "</span>";
+      b.addEventListener("click", async () => {
+        try {
+          const r = await api("/api/quick-presets/" + encodeURIComponent(q.id) + "/apply", { method: "POST" });
+          if (r.state) { v22.pollFails = 0; renderState({ ...r.state, tailscale_url: state.current?.tailscale_url, rgb_status: state.current?.rgb_status }); }
+          renderQuickActive(r.active ?? q.id);
+          pollState();
+        } catch (e) { console.error("Quick preset failed", e); }
+      });
+      grid.appendChild(b);
+    }
+    renderQuickActive(res.active ?? null);
+  } catch (e) { console.error(e); }
+}
+
+// ---- daily schedule
+function schedulePresetOptions(selected) {
+  const opts = [];
+  for (const q of v22.quick) opts.push({ v: q.id, t: q.name });
+  for (const p of v22.savedPresets) opts.push({ v: "saved:" + p.name, t: "Saved: " + p.name });
+  for (const t of state.themes || []) opts.push({ v: "theme:" + t.id, t: "Theme: " + t.name });
+  if (selected && !opts.some((o) => o.v === selected)) opts.push({ v: selected, t: selected });
+  return opts.map((o) => '<option value="' + escHtml(o.v) + '"' + (o.v === selected ? " selected" : "") + ">" + escHtml(o.t) + "</option>").join("");
+}
+
+function renderScheduleRows(rules) {
+  const wrap = $("scheduleRows");
+  wrap.innerHTML = "";
+  if (!rules.length) {
+    wrap.innerHTML = '<div class="empty-state">No times yet. Click + Add Time.</div>';
+    return;
+  }
+  rules.forEach((r, i) => {
+    const row = document.createElement("div");
+    row.className = "sched-row" + (r.enabled === false ? " disabled-row" : "");
+    row.dataset.id = r.id || "";
+    row.innerHTML = '<input type="checkbox" class="sched-on" title="Use this time"' + (r.enabled === false ? "" : " checked") + " />" +
+      '<input type="time" class="sched-time" value="' + escHtml(r.time || "08:00") + '" />' +
+      '<select class="sched-preset">' + schedulePresetOptions(r.preset) + "</select>" +
+      '<button class="sched-del" title="Remove this time">&times;</button>';
+    row.querySelector(".sched-on").addEventListener("change", (e) => {
+      v22.schedDirty = true;
+      row.classList.toggle("disabled-row", !e.target.checked);
+    });
+    row.querySelectorAll("input, select").forEach((el) => el.addEventListener("input", () => { v22.schedDirty = true; }));
+    row.querySelector(".sched-del").addEventListener("click", () => { v22.schedDirty = true; row.remove(); });
+    wrap.appendChild(row);
+  });
+}
+
+function renderScheduleStatus(res) {
+  const pill = $("schedulePill");
+  pill.textContent = res.enabled ? "On" : "Off";
+  pill.className = "status-pill " + (res.enabled ? "on" : "off");
+  const t = $("scheduleToggle");
+  if (document.activeElement !== t) t.checked = !!res.enabled;
+  $("scheduleNext").textContent = res.next_text || (res.next_run ? "Next: " + res.next_run.human : "Next: \u2014");
+  const last = res.last_triggered;
+  $("scheduleLast").textContent = last
+    ? "Last ran: " + (last.when || last.at) + " \u2192 " + (last.label || last.preset_name || last.preset) + (last.ok === false ? " (failed: " + (last.error || "") + ")" : "")
+    : "";
+}
+
+async function loadSchedule(force) {
+  if (!$("scheduleCard")) return;
+  try {
+    const [res, pr] = await Promise.all([api("/api/schedule"), api("/api/presets").catch(() => ({ presets: [] }))]);
+    v22.schedule = res;
+    v22.savedPresets = pr.presets || [];
+    renderScheduleStatus(res);
+    if (force || !v22.schedDirty) renderScheduleRows(res.rules || []);
+  } catch (e) { console.error(e); }
+}
+
+function collectScheduleRows() {
+  return Array.from(document.querySelectorAll("#scheduleRows .sched-row")).map((row) => ({
+    id: row.dataset.id || undefined,
+    time: row.querySelector(".sched-time").value,
+    preset: row.querySelector(".sched-preset").value,
+    enabled: row.querySelector(".sched-on").checked,
+  }));
+}
+
+async function saveSchedule() {
+  const out = $("scheduleSaveResult");
+  const rules = collectScheduleRows();
+  if (rules.some((r) => !r.time)) { out.textContent = "Please pick a time for every row."; return; }
+  try {
+    const res = await api("/api/schedule", { method: "POST", body: JSON.stringify({ rules }) });
+    v22.schedDirty = false;
+    v22.schedule = res;
+    renderScheduleStatus(res);
+    renderScheduleRows(res.rules || []);
+    out.textContent = "Saved.";
+    setTimeout(() => { out.textContent = ""; }, 2500);
+  } catch (e) {
+    out.textContent = "Could not save. Check each time looks like HH:MM.";
+  }
+}
+
+async function toggleSchedule() {
+  const want = $("scheduleToggle").checked;
+  try {
+    const res = await api("/api/schedule", { method: "POST", body: JSON.stringify({ enabled: want }) });
+    v22.schedule = res;
+    renderScheduleStatus(res);
+  } catch (e) {
+    $("scheduleToggle").checked = !want;
+  }
+}
+
+function addScheduleRow() {
+  v22.schedDirty = true;
+  const rules = collectScheduleRows();
+  rules.push({ id: "", time: "20:00", preset: v22.quick[0]?.id || "focus", enabled: true });
+  renderScheduleRows(rules);
+}
+
+async function copyRemoteUrl() {
+  const pill = $("remoteUrlPill");
+  const url = pill.dataset.url;
+  if (!url) return;
+  let ok = false;
+  try { await navigator.clipboard.writeText(url); ok = true; } catch (e) {}
+  if (!ok) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = url; document.body.appendChild(ta); ta.select(); ok = document.execCommand("copy"); ta.remove();
+    } catch (e) {}
+  }
+  $("remoteUrlCopy").textContent = ok ? "copied!" : url;
+  setTimeout(() => { $("remoteUrlCopy").textContent = "copy"; }, 1800);
+}
+
+function bindV22() {
+  renderLiveConnection();
+  $("remoteUrlPill")?.addEventListener("click", copyRemoteUrl);
+  $("scheduleToggle")?.addEventListener("change", toggleSchedule);
+  $("scheduleSaveBtn")?.addEventListener("click", saveSchedule);
+  $("scheduleAddBtn")?.addEventListener("click", addScheduleRow);
+  loadQuickPresets().then(() => loadSchedule(true));
+  setInterval(() => loadSchedule(false), 10000);
+  setInterval(loadQuickPresets, 20000);
+}
+bindV22();
+
