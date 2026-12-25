@@ -14,13 +14,13 @@ from typing import Any, Dict, List, Optional, Union
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-# pythonw.exe on Windows sets sys.stdout and sys.stderr to None, which crashes uvicorn's default logger.
-if sys.stdout is None or sys.stderr is None:
-    _log_file = open(PROJECT_ROOT / "lighter.log", "a", encoding="utf-8", buffering=1)
-    if sys.stdout is None:
-        sys.stdout = _log_file
-    if sys.stderr is None:
-        sys.stderr = _log_file
+# Rotating lighter.log (1 MB x 2 backups). pythonw.exe sets sys.stdout/sys.stderr to None,
+# which crashes uvicorn's default logger; they are routed into logging instead of holding an
+# open handle on lighter.log (an open handle would block rotation renames on Windows).
+from .logging_setup import logging_status, redirect_missing_std_streams, setup_logging
+
+setup_logging()
+redirect_missing_std_streams()
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
@@ -40,6 +40,7 @@ from . import quick_presets
 from .scheduler import DailyScheduler
 from .telemetry import TelemetryReader
 from .themes import THEMES
+from .usb_watcher import UsbHotplugWatcher
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -103,6 +104,24 @@ from .themes import THEMES_BY_ID  # noqa: E402
 
 scheduler = DailyScheduler(STATE_DIR, apply_target=apply_schedule_target, preset_name=_preset_display_name)
 
+_usb_log = logging.getLogger("lighter.usb_watcher")
+
+
+def _usb_hotplug_rescan(added: set) -> None:
+    """USB hot-plug: reconnect/rescan OpenRGB (same routine as the Rescan button) and
+    re-apply Direct mode + the active lighting on the next engine frame."""
+    before = len(bridge.list_devices())
+    ok = bridge.connect(auto_launch=True)
+    bridge.reapply_direct_mode()
+    after = bridge.list_devices()
+    _usb_log.info(
+        "USB hot-plug rescan done: connected=%s devices %d -> %d (%s)",
+        ok, before, len(after), ", ".join(d.get("name", "?") for d in after),
+    )
+
+
+usb_watcher = UsbHotplugWatcher(on_rescan=_usb_hotplug_rescan)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -116,9 +135,11 @@ async def lifespan(_app: FastAPI):
     external_leds.start()
     app_profiles.start()
     scheduler.start()
+    usb_watcher.start()
     try:
         yield
     finally:
+        usb_watcher.stop()
         scheduler.stop()
         app_profiles.stop()
         external_leds.stop()
@@ -308,6 +329,8 @@ def get_state() -> Dict[str, Any]:
         str(quick_presets.QUICK_BY_ID[active_qp]["name"]) if active_qp else None
     )
     state["version"] = "2.2.0"
+    state["usb_watcher"] = usb_watcher.status()
+    state["logging"] = logging_status()
     return state
 
 
@@ -632,10 +655,13 @@ def update_schedule(body: ScheduleUpdate) -> Dict[str, Any]:
 
 
 def run() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-    )
+    setup_logging()
+    redirect_missing_std_streams()
+    if sys.stderr is not None and getattr(sys.stderr, "isatty", lambda: False)():
+        # Interactive console: also mirror logs to the terminal.
+        if not any(type(h) is logging.StreamHandler for h in logging.getLogger().handlers):
+            logging.getLogger().addHandler(logging.StreamHandler())
+    logging.getLogger("lighter").info("Lighter starting (rotating log: %s)", logging_status())
     from .remote_bind import serve
 
     serve()

@@ -267,6 +267,21 @@ class OpenRGBBridge:
         except Exception as exc:
             self._device_errors[idx] = f"mode: {exc}"
 
+    def reapply_direct_mode(self) -> int:
+        """Force every connected device back into Direct mode and resend the next frame."""
+        with self._lock:
+            if not self._connected or not self._client:
+                return 0
+            self._direct_ready.clear()
+            count = 0
+            for idx, dev in self._devices_unlocked():
+                self._enabled_map.setdefault(idx, True)
+                self._try_enable_direct_mode(idx, dev)
+                count += 1
+            self._last_direct_t = time.monotonic()
+            self._last_frame_sig = None  # engine re-sends the active lighting on its next frame
+            return count
+
     # ---------------------------------------------------------------- watchdog
     def start_watchdog(self) -> None:
         if self._watchdog and self._watchdog.is_alive():
