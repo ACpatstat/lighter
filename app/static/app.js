@@ -1418,3 +1418,247 @@ function initV25() {
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initV25);
 else initV25();
+
+
+
+// ==================================================================== Lighter v2.6: Per-Device Brightness/Mute + Lighting Health
+const v26 = {
+  controls: {},
+  hasOverrides: false,
+  dragging: null,      // device name whose slider is being dragged
+  pending: {},         // device name -> timer for debounced slider POST
+  stripSig: "",
+  health: null,
+  healthOpen: false,
+};
+
+function v26Ctl(name) {
+  const c = v26.controls[name];
+  return {
+    brightness: c && c.brightness != null ? Number(c.brightness) : 100,
+    muted: !!(c && c.muted),
+  };
+}
+
+function v26AnyOverride() {
+  if (v26.hasOverrides) return true;
+  return Object.values(v26.controls).some((c) => c && (c.muted || Number(c.brightness) !== 100));
+}
+
+function v26ApplyControlsResponse(res) {
+  if (!res) return;
+  v26.controls = res.controls || {};
+  v26.hasOverrides = !!res.has_overrides;
+  const reset = $("resetDeviceControlsBtn");
+  if (reset) reset.classList.toggle("hidden", !v26AnyOverride());
+}
+
+async function v26LoadControls() {
+  try { v26ApplyControlsResponse(await api("/api/devices/controls")); } catch (e) { /* ignore */ }
+}
+
+async function v26SetControl(name, payload) {
+  try {
+    const res = await api("/api/devices/controls", { method: "POST", body: JSON.stringify(Object.assign({ device_name: name }, payload)) });
+    v26ApplyControlsResponse(res);
+    v26.paintControls();
+  } catch (e) { console.error("Device control failed", e); }
+}
+
+async function v26ResetControls() {
+  try {
+    const res = await api("/api/devices/controls/reset", { method: "POST", body: "{}" });
+    v26ApplyControlsResponse(res);
+    v26.stripSig = "";
+    await pollState();
+  } catch (e) { console.error("Reset device controls failed", e); }
+}
+
+// Update the control widgets in place (never rebuilds while a slider is being dragged).
+v26.paintControls = function () {
+  const wrap = $("deviceStrip");
+  if (!wrap) return;
+  wrap.querySelectorAll(".dev-pill[data-dev-name]").forEach((chip) => {
+    const name = chip.getAttribute("data-dev-name");
+    const c = v26Ctl(name);
+    chip.classList.toggle("muted", c.muted);
+    chip.classList.toggle("dimmed", !c.muted && c.brightness !== 100);
+    const btn = chip.querySelector(".dev-mute-btn");
+    if (btn) {
+      btn.textContent = c.muted ? "Off" : "On";
+      btn.classList.toggle("is-muted", c.muted);
+      btn.setAttribute("aria-pressed", c.muted ? "true" : "false");
+      btn.title = c.muted ? name + " is muted (off). Click to turn it back on." : "Mute " + name + " (turn just this device off)";
+    }
+    const slider = chip.querySelector(".dev-bright");
+    if (slider && v26.dragging !== name && document.activeElement !== slider) slider.value = String(c.brightness);
+    const val = chip.querySelector(".dev-bright-val");
+    if (val && v26.dragging !== name) val.textContent = (c.muted ? 0 : c.brightness) + "%";
+    const mode = chip.querySelector(".dev-mode");
+    if (mode && c.muted) mode.textContent = "Muted";
+  });
+  const reset = $("resetDeviceControlsBtn");
+  if (reset) reset.classList.toggle("hidden", !v26AnyOverride());
+};
+
+const _renderDeviceStripV24 = renderDeviceStrip;
+renderDeviceStrip = function (s) {
+  const wrap = $("deviceStrip");
+  if (!wrap) return;
+  const devices = s.devices || [];
+  for (const d of devices) {
+    if (d && d.name != null && (d.brightness != null || d.muted != null)) {
+      v26.controls[d.name] = { brightness: d.brightness != null ? Number(d.brightness) : 100, muted: !!d.muted };
+    }
+  }
+  if (devices.length) {
+    v26.hasOverrides = Object.values(v26.controls).some((c) => c && (c.muted || Number(c.brightness) !== 100));
+  }
+  const sig = JSON.stringify(devices.map((d) => [d.id, d.name, d.enabled !== false, deviceIsDirect(d), d.led_count, d.active_mode])) +
+    "|" + !!((s.openrgb || {}).connected);
+  if (sig === v26.stripSig && wrap.querySelector(".dev-pill[data-dev-name]")) {
+    v26.paintControls();
+    return;
+  }
+  if (v26.dragging) return; // finish the drag first
+  _renderDeviceStripV24(s);
+  v26.stripSig = sig;
+  const chips = wrap.querySelectorAll(".dev-pill");
+  chips.forEach((chip, i) => {
+    const d = devices[i];
+    if (!d) return;
+    chip.classList.add("dev-ctl");
+    chip.setAttribute("data-dev-name", d.name);
+    const row = document.createElement("span");
+    row.className = "dev-row";
+    while (chip.firstChild) row.appendChild(chip.firstChild);
+    chip.appendChild(row);
+    const ctl = document.createElement("span");
+    ctl.className = "dev-ctl-row";
+    ctl.innerHTML = '<button type="button" class="dev-mute-btn" aria-label="Mute or unmute ' + escHtml(d.name) + '">On</button>' +
+      '<input type="range" class="dev-bright" min="0" max="100" step="1" value="100" aria-label="Brightness for ' + escHtml(d.name) + '" />' +
+      '<span class="dev-bright-val">100%</span>';
+    chip.appendChild(ctl);
+    const btn = ctl.querySelector(".dev-mute-btn");
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      v26SetControl(d.name, { muted: !v26Ctl(d.name).muted });
+    });
+    const slider = ctl.querySelector(".dev-bright");
+    const val = ctl.querySelector(".dev-bright-val");
+    slider.addEventListener("pointerdown", () => { v26.dragging = d.name; });
+    slider.addEventListener("input", () => {
+      v26.dragging = d.name;
+      val.textContent = slider.value + "%";
+      clearTimeout(v26.pending[d.name]);
+      v26.pending[d.name] = setTimeout(() => v26SetControl(d.name, { brightness: Number(slider.value) }), 120);
+    });
+    const endDrag = () => {
+      if (v26.dragging !== d.name) return;
+      v26.dragging = null;
+      clearTimeout(v26.pending[d.name]);
+      v26SetControl(d.name, { brightness: Number(slider.value) });
+    };
+    slider.addEventListener("change", endDrag);
+    slider.addEventListener("pointerup", endDrag);
+    slider.addEventListener("pointercancel", () => { v26.dragging = null; });
+  });
+  v26.paintControls();
+};
+
+// ---------------------------------------------------------------- Lighting Health popover
+function v26RenderHealth(h) {
+  v26.health = h;
+  const healthy = h && h.status === "healthy";
+  const dot = $("healthDot");
+  if (dot) dot.className = "dot " + (healthy ? "ok" : "warn");
+  const pill = $("healthStatusPill");
+  if (pill) {
+    pill.textContent = healthy ? "All good" : "Needs attention";
+    pill.className = "status-pill " + (healthy ? "on" : "off");
+  }
+  const sum = $("healthSummary");
+  if (sum) sum.textContent = (h && h.summary) || "";
+  const list = $("healthChecks");
+  if (list) {
+    list.innerHTML = "";
+    for (const c of (h && h.checks) || []) {
+      const li = document.createElement("li");
+      li.className = c.ok ? "ok" : "bad";
+      li.innerHTML = '<span class="hc-dot"></span><span><span class="hc-label">' + escHtml(c.label) + '</span><br>' +
+        '<span class="hc-detail">' + escHtml(c.detail) + "</span></span>";
+      list.appendChild(li);
+    }
+  }
+}
+
+async function v26LoadHealth() {
+  try { v26RenderHealth(await api("/api/health/summary")); }
+  catch (e) {
+    const sum = $("healthSummary");
+    if (sum) sum.textContent = "Could not reach Lighter to check lighting health.";
+    const dot = $("healthDot");
+    if (dot) dot.className = "dot warn";
+  }
+}
+
+function v26ToggleHealth(open) {
+  const pop = $("healthPopover");
+  const btn = $("healthBtn");
+  if (!pop || !btn) return;
+  v26.healthOpen = open == null ? !v26.healthOpen : !!open;
+  pop.classList.toggle("hidden", !v26.healthOpen);
+  btn.setAttribute("aria-expanded", v26.healthOpen ? "true" : "false");
+  if (v26.healthOpen) v26LoadHealth();
+}
+
+async function v26HealthAction(btnId, path, describe) {
+  const btn = $(btnId);
+  const out = $("healthActionResult");
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  if (out) { out.className = "hint health-action-result"; out.textContent = "Working\u2026"; }
+  try {
+    const res = await api(path, { method: "POST", body: "{}" });
+    const r = describe(res);
+    if (out) { out.className = "hint health-action-result " + (r.ok ? "ok" : "bad"); out.textContent = r.text; }
+  } catch (e) {
+    if (out) { out.className = "hint health-action-result bad"; out.textContent = "That didn't work. Try again in a moment."; }
+  } finally {
+    btn.disabled = false;
+    v26.stripSig = "";
+    await pollState();
+    await v26LoadHealth();
+  }
+}
+
+function initV26() {
+  $("resetDeviceControlsBtn")?.addEventListener("click", v26ResetControls);
+  $("healthBtn")?.addEventListener("click", (e) => { e.stopPropagation(); v26ToggleHealth(); });
+  $("healthCloseBtn")?.addEventListener("click", () => v26ToggleHealth(false));
+  document.addEventListener("click", (e) => {
+    const wrap = $("healthWrap");
+    if (v26.healthOpen && wrap && !wrap.contains(e.target)) v26ToggleHealth(false);
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && v26.healthOpen) v26ToggleHealth(false); });
+  $("healthResyncBtn")?.addEventListener("click", () => v26HealthAction("healthResyncBtn", "/api/devices/resync", (res) => {
+    const devs = res.devices || [];
+    const good = devs.filter((d) => d.enabled !== false && deviceIsDirect(d)).length;
+    return { ok: !!res.ok && devs.length > 0 && good === devs.length, text: "Re-synced " + good + "/" + devs.length + " RGB devices." };
+  }));
+  $("healthFavoriteBtn")?.addEventListener("click", () => v26HealthAction("healthFavoriteBtn", "/api/favorite/apply", (res) => {
+    const fav = res.favorite || {};
+    return { ok: res.ok !== false, text: "Back to your favorite look" + (fav.name ? ": " + fav.name : "") + "." };
+  }));
+  $("healthReconnectBtn")?.addEventListener("click", () => v26HealthAction("healthReconnectBtn", "/api/openrgb/reconnect", (res) => {
+    return { ok: !!res.ok, text: res.ok
+      ? "OpenRGB reconnected - " + res.direct_count + "/" + res.device_count + " RGB devices in Direct mode."
+      : "OpenRGB did not respond. Try again in a moment." };
+  }));
+  v26LoadControls();
+  v26LoadHealth();
+  setInterval(() => { if (!v26.healthOpen) v26LoadHealth(); }, 15000);
+}
+
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initV26);
+else initV26();

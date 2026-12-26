@@ -21,6 +21,29 @@
       <div class="header-pills">
         <div class="pill" id="cpuPill">CPU <strong>--%</strong></div>
         <div class="pill" id="gpuPill">GPU <strong>--°C</strong></div>
+        <!-- v2.6 Lighting Health -->
+        <div class="health-wrap" id="healthWrap">
+          <button class="pill pill-status health-btn" id="healthBtn" aria-haspopup="dialog" aria-expanded="false" aria-controls="healthPopover" title="Lighting Health - plain-English checks and quick fixes">
+            <span class="dot idle" id="healthDot"></span>
+            <span>Lighting Health</span>
+          </button>
+          <div class="health-popover hidden" id="healthPopover" role="dialog" aria-label="Lighting Health">
+            <div class="health-pop-head">
+              <strong>Lighting Health</strong>
+              <span class="status-pill off" id="healthStatusPill">Checking&hellip;</span>
+              <button class="health-close" id="healthCloseBtn" aria-label="Close Lighting Health">&times;</button>
+            </div>
+            <p class="hint" id="healthSummary">Checking your lighting setup&hellip;</p>
+            <ul class="health-checks" id="healthChecks"></ul>
+            <div class="health-actions">
+              <div class="hint health-actions-title">Quick fixes</div>
+              <button class="btn btn-small btn-primary" id="healthResyncBtn">&#8635; Re-Sync All Lights</button>
+              <button class="btn btn-small btn-favorite" id="healthFavoriteBtn">&#9733; Back to Favorite Look</button>
+              <button class="btn btn-small" id="healthReconnectBtn">&#128268; Reconnect OpenRGB</button>
+            </div>
+            <div class="hint health-action-result" id="healthActionResult" aria-live="polite"></div>
+          </div>
+        </div>
         <button class="pill pill-status" id="openrgbPill" title="Click to rescan or launch OpenRGB">
           <span class="dot" id="openrgbDot"></span>
           <span id="openrgbText">Connecting...</span>
@@ -73,8 +96,10 @@
         <h2>Connected RGB Devices</h2>
         <span class="status-pill off" id="deviceStripPill">Checking&hellip;</span>
         <button class="btn btn-small btn-primary" id="resyncAllBtn" title="Reconnect every RGB device and put them back in sync">&#8635; Re-Sync All Lights</button>
+        <button class="btn btn-small hidden" id="resetDeviceControlsBtn" title="Put every device back to 100% brightness and unmuted">Reset All 100%</button>
         <span class="hint" id="resyncResult" aria-live="polite"></span>
       </div>
+      <p class="hint device-strip-hint">Tip: use a device's slider to dim just that device, or its On/Off button to mute it. Everything else stays on your synced look.</p>
       <div class="device-strip" id="deviceStrip"><div class="empty-state">Looking for your RGB devices&hellip;</div></div>
     </section>
 

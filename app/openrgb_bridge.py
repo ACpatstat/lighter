@@ -132,6 +132,8 @@ class OpenRGBBridge:
         self._devices_updated: int = 0
         self._watchdog_stop = threading.Event()
         self._watchdog: Optional[threading.Thread] = None
+        # v2.6: per-device brightness/mute overrides (DeviceControlStore), keyed by device name
+        self.device_controls: Any = None
 
     # ------------------------------------------------------------------ launch
     def launch_openrgb_server(self, wait_seconds: float = 10.0) -> Dict[str, Any]:
@@ -344,10 +346,14 @@ class OpenRGBBridge:
                         active_name = str(getattr(modes[active], "name", ""))
                 except Exception:
                     pass
+                dev_name = str(getattr(dev, "name", f"Device {idx}"))
+                ctl = self._control_for(dev_name)
                 result.append(
                     {
                         "id": idx,
-                        "name": str(getattr(dev, "name", f"Device {idx}")),
+                        "name": dev_name,
+                        "brightness": ctl["brightness"],
+                        "muted": ctl["muted"],
                         "type": type_name,
                         "led_count": len(leds),
                         "zone_count": len(zones),
@@ -358,6 +364,29 @@ class OpenRGBBridge:
                     }
                 )
             return result
+
+    def _control_for(self, dev_name: str) -> Dict[str, Any]:
+        store = self.device_controls
+        if store is None:
+            return {"brightness": 100, "muted": False}
+        try:
+            return store.get(dev_name)
+        except Exception:
+            return {"brightness": 100, "muted": False}
+
+    def _device_factor(self, dev: Any, idx: int) -> float:
+        store = self.device_controls
+        if store is None:
+            return 1.0
+        try:
+            return float(store.factor(str(getattr(dev, "name", f"Device {idx}"))))
+        except Exception:
+            return 1.0
+
+    def controls_changed(self) -> None:
+        """Force the next engine frame to be resent (per-device brightness/mute changed)."""
+        with self._lock:
+            self._last_frame_sig = None
 
     def set_device_enabled(self, device_id: int, enabled: bool) -> bool:
         with self._lock:
@@ -398,8 +427,15 @@ class OpenRGBBridge:
                 return
             now = time.monotonic()
             devices = self._devices_unlocked()
+            ctl_sig = None
+            if self.device_controls is not None:
+                try:
+                    ctl_sig = self.device_controls.signature()
+                except Exception:
+                    ctl_sig = None
             sig = (tuple(scaled), len(devices), tuple(sorted(self._enabled_map.items())),
-                   tuple(sorted((k, tuple(v)) for k, v in device_palettes.items())) if device_palettes else None)
+                   tuple(sorted((k, tuple(v)) for k, v in device_palettes.items())) if device_palettes else None,
+                   ctl_sig)
             since = now - self._last_send_t
             if sig == self._last_frame_sig:
                 if since < STATIC_REFRESH_S:
@@ -426,6 +462,10 @@ class OpenRGBBridge:
                     if device_palettes and idx in device_palettes and device_palettes[idx]:
                         dev_scaled = [tuple(scale_rgb(c, scale)) for c in device_palettes[idx]]
                         per_device = True
+                    # v2.6: per-device brightness / mute (muted -> black, else scale by brightness/100)
+                    dev_factor = self._device_factor(dev, idx)
+                    if dev_factor < 1.0:
+                        dev_scaled = [tuple(scale_rgb(c, dev_factor)) for c in dev_scaled]
                     if n_leds == 1 or len(dev_scaled) == 1:
                         c = dev_scaled[0] if per_device else dev_scaled[idx % len(dev_scaled)]
                         dev.set_color(RGBColor(c[0], c[1], c[2]), fast=True)
@@ -445,7 +485,7 @@ class OpenRGBBridge:
                         try:
                             dev.set_colors(led_colors, fast=True)
                         except (IndexError, ValueError, AssertionError):
-                            c = scaled[0]
+                            c = dev_scaled[0] if dev_factor < 1.0 else scaled[0]
                             dev.set_color(RGBColor(c[0], c[1], c[2]), fast=True)
                     updated += 1
                     self._device_errors.pop(idx, None)

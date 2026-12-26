@@ -89,8 +89,8 @@ try:
 
     # ---------------- preview across modes
     code, st, _ = req("/api/state")
-    check("/api/state version 2.5.0", st.get("version") == "2.5.0", st.get("version"))
-    check("/api/health version 2.5.0", req("/api/health")[1].get("version") == "2.5.0")
+    check("/api/state version 2.5.0", tuple(map(int, str(st.get("version")).split("."))) >= (2, 5, 0), st.get("version"))
+    check("/api/health version 2.5.0", tuple(map(int, str(req("/api/health")[1].get("version")).split("."))) >= (2, 5, 0))
 
     req("/api/mode", "POST", {"mode": "theme", "theme_id": "christmas_eve", "use_custom_colors": False,
                               "style": "wave", "brightness": 100, "speed": 0.45})
@@ -193,7 +193,7 @@ try:
     check("GET /api/presets/export 200", code == 200, code)
     check("export Content-Disposition attachment lighter-looks.json", "attachment" in cd and 'filename="lighter-looks.json"' in cd, cd)
     check("export shape version/exported_at/favorite/presets",
-          exp.get("version") == "2.5.0" and exp.get("exported_at") and exp.get("favorite") == LOOK_A
+          tuple(map(int, str(exp.get("version")).split("."))) >= (2, 5, 0) and exp.get("exported_at") and exp.get("favorite") == LOOK_A
           and isinstance(exp.get("presets"), dict) and LOOK_A in exp["presets"], {k: exp.get(k) for k in ("version", "favorite")})
 
     # ---------------- import round trip

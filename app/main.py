@@ -45,6 +45,7 @@ from .themes import THEMES
 from .usb_watcher import UsbHotplugWatcher
 from . import favorite as favorite_mod
 from .favorite import FavoriteStore
+from .device_controls import DeviceControlStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -58,6 +59,8 @@ favorite = FavoriteStore(STATE_DIR)
 external_leds = ExternalLEDBridge(STATE_DIR)
 app_profiles = AppProfileWatcher(STATE_DIR, apply_settings=engine.update_settings)
 engine.frame_listeners.append(external_leds.push)
+device_controls = DeviceControlStore(STATE_DIR)
+bridge.device_controls = device_controls
 
 
 # ------------------------------------------------------------------ v2.2: quick presets + daily schedule
@@ -297,7 +300,7 @@ def start_syswatch_watcher() -> None:
     _syswatch_thread.start()
 
 
-app = FastAPI(title="Lighter", version="2.5.0", lifespan=lifespan)
+app = FastAPI(title="Lighter", version="2.6.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -367,7 +370,7 @@ def health() -> Dict[str, Any]:
     return {
         "ok": True,
         "app": "Lighter",
-        "version": "2.5.0",
+        "version": "2.6.0",
         "openrgb": bridge.status(),
         "syswatch_watcher": syswatch_status,
     }
@@ -409,7 +412,7 @@ def get_state() -> Dict[str, Any]:
     state["active_quick_preset_name"] = (
         str(quick_presets.QUICK_BY_ID[active_qp]["name"]) if active_qp else None
     )
-    state["version"] = "2.5.0"
+    state["version"] = "2.6.0"
     # v2.5: live color preview + favorite look
     try:
         state["preview"] = build_preview(state)
@@ -599,7 +602,7 @@ def delete_preset(name: str) -> Dict[str, Any]:
 
 
 # ------------------------------------------------------------------ v2.5: live color preview
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 
 
 def _preview_label(state: Dict[str, Any]) -> str:
@@ -1025,6 +1028,202 @@ def update_schedule(body: ScheduleUpdate) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Schedule rule not found: " + str(exc).strip("'"))
+
+
+# ------------------------------------------------------------------ v2.6: per-device quick brightness & mute
+class DeviceControlUpdate(BaseModel):
+    device_name: str
+    brightness: Optional[float] = None
+    muted: Optional[bool] = None
+
+
+def _device_names() -> List[str]:
+    try:
+        return [str(d.get("name")) for d in bridge.list_devices()]
+    except Exception:
+        return []
+
+
+def _controls_payload() -> Dict[str, Any]:
+    out = device_controls.snapshot(_device_names())
+    out["devices"] = bridge.list_devices()
+    return out
+
+
+@app.get("/api/devices/controls")
+def get_device_controls() -> Dict[str, Any]:
+    return _controls_payload()
+
+
+@app.post("/api/devices/controls")
+def set_device_control(body: DeviceControlUpdate) -> Dict[str, Any]:
+    try:
+        updated = device_controls.set(body.device_name, brightness=body.brightness, muted=body.muted)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    bridge.controls_changed()  # engine re-sends the active look with the new per-device scaling
+    out = _controls_payload()
+    out["ok"] = True
+    out["device_name"] = body.device_name.strip()
+    out["updated"] = updated
+    return out
+
+
+@app.post("/api/devices/controls/reset")
+def reset_device_controls() -> Dict[str, Any]:
+    device_controls.reset()
+    bridge.controls_changed()
+    out = _controls_payload()
+    out["ok"] = True
+    return out
+
+
+# ------------------------------------------------------------------ v2.6: plain-English Lighting Health
+def _listening_ports_8742() -> List[str]:
+    """Local addresses currently listening on TCP 8742 (best effort; [] if it cannot be checked)."""
+    addrs: List[str] = []
+    try:
+        if os.name == "nt":
+            import subprocess as _sp
+            out = _sp.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=8,
+                          creationflags=getattr(_sp, "CREATE_NO_WINDOW", 0)).stdout
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 4 and parts[0].upper() == "TCP" and parts[3].upper() == "LISTENING":
+                    host, _, port = parts[1].rpartition(":")
+                    if port == "8742":
+                        addrs.append(host.strip("[]"))
+        else:
+            for proc_file, fam in (("/proc/net/tcp", 4), ("/proc/net/tcp6", 6)):
+                try:
+                    lines = Path(proc_file).read_text().splitlines()[1:]
+                except Exception:
+                    continue
+                for line in lines:
+                    parts = line.split()
+                    if len(parts) < 4 or parts[3] != "0A":
+                        continue
+                    ip_hex, port_hex = parts[1].split(":")
+                    if int(port_hex, 16) != 8742:
+                        continue
+                    if fam == 4:
+                        b = bytes.fromhex(ip_hex)
+                        addrs.append(".".join(str(x) for x in reversed(b)))
+                    else:
+                        addrs.append("::" if ip_hex == "0" * 32 else "ipv6:" + ip_hex)
+    except Exception:
+        return []
+    return sorted(set(addrs))
+
+
+@app.get("/api/health/summary")
+def health_summary() -> Dict[str, Any]:
+    checks: List[Dict[str, Any]] = []
+
+    # 1. OpenRGB & RGB devices
+    try:
+        st = bridge.status()
+        devices = bridge.list_devices()
+        total = len(devices)
+        direct = sum(1 for d in devices if d.get("direct_ready") and not d.get("error"))
+        connected = bool(st.get("connected"))
+        ok = connected and total > 0 and direct == total
+        if not connected:
+            detail = "OpenRGB is not connected. Click Reconnect OpenRGB."
+        elif total == 0:
+            detail = "OpenRGB is connected but no RGB devices were found. Click Re-Sync All Lights."
+        elif ok:
+            detail = "OpenRGB connected - %d/%d RGB devices synced in Direct mode" % (direct, total)
+        else:
+            detail = "OpenRGB connected - only %d/%d RGB devices in Direct mode. Click Re-Sync All Lights." % (direct, total)
+    except Exception as exc:
+        ok, detail = False, "Could not check OpenRGB: %s" % exc
+    checks.append({"id": "openrgb", "label": "OpenRGB & RGB Devices", "ok": bool(ok), "detail": detail})
+
+    # 2. Tailscale remote bind
+    try:
+        from .remote_bind import get_remote_status
+        remote = get_remote_status()
+    except Exception:
+        remote = {}
+    listeners = _listening_ports_8742()
+    public = [a for a in listeners if not (a == "127.0.0.1" or a.startswith("100.") or a.startswith("::1"))]
+    ts_ip = remote.get("tailscale_ip")
+    ts_bound = bool(remote.get("tailscale_bound"))
+    if public:
+        ok = False
+        detail = "Lighter is reachable on a public/LAN address (%s). It should only listen on this PC and Tailscale." % ", ".join(public)
+    elif ts_bound and ts_ip:
+        ok = True
+        detail = "Private: 127.0.0.1:8742 + %s:8742 (Tailscale only, no public LAN)" % ts_ip
+    else:
+        ok = False
+        detail = "Listening on 127.0.0.1:8742 only - Tailscale remote is not attached yet" + (
+            " (%s)" % remote.get("last_error") if remote.get("last_error") else "")
+    checks.append({"id": "tailscale", "label": "Tailscale Remote Bind", "ok": bool(ok), "detail": detail,
+                   "listeners": listeners})
+
+    # 3. Auto-Start
+    try:
+        a = autostart.status()
+        on = bool(a.get("enabled"))
+        detail = "On - Lighter starts with Windows" if on else "Off - Lighter will not start with Windows"
+        if not a.get("supported", True):
+            detail = "Off (Auto-Start is only available on Windows)"
+        ok = on
+    except Exception as exc:
+        ok, detail = False, "Could not check Auto-Start: %s" % exc
+    checks.append({"id": "autostart", "label": "Auto-Start with Windows", "ok": bool(ok), "detail": detail})
+
+    # 4. Global hotkeys
+    try:
+        h = hotkeys.status()
+        reg, tot = int(h.get("registered_count", 0)), int(h.get("total", 0))
+        ok = tot > 0 and reg == tot
+        detail = "%d/%d active" % (reg, tot)
+        if not h.get("supported", True):
+            detail += " (global hotkeys are only available on Windows)"
+    except Exception as exc:
+        ok, detail = False, "Could not check hotkeys: %s" % exc
+    checks.append({"id": "hotkeys", "label": "Global Hotkeys", "ok": bool(ok), "detail": detail})
+
+    # 5. USB hot-plug watcher
+    try:
+        u = usb_watcher.status()
+        running = bool(u.get("running"))
+        ok = running
+        detail = ("Active - watching %d RGB USB devices for plug/unplug" % int(u.get("known_rgb_usb_count", 0))
+                  if running else "Not running - USB plug/unplug will not auto-rescan")
+    except Exception as exc:
+        ok, detail = False, "Could not check the USB watcher: %s" % exc
+    checks.append({"id": "usb_watcher", "label": "USB Hot-Plug Watcher", "ok": bool(ok), "detail": detail})
+
+    healthy = all(c["ok"] for c in checks)
+    return {
+        "status": "healthy" if healthy else "attention",
+        "version": APP_VERSION,
+        "summary": ("Everything looks good - all lighting checks passed." if healthy
+                    else "Some lighting checks need attention - see the list below."),
+        "checks": checks,
+    }
+
+
+@app.post("/api/openrgb/reconnect")
+def reconnect_openrgb() -> Dict[str, Any]:
+    """Safe OpenRGB SDK reconnect + Direct mode re-sync; the engine re-applies the active look."""
+    connected = bridge.connect(auto_launch=True)
+    bridge.reapply_direct_mode()
+    time.sleep(0.25)
+    devices = bridge.list_devices()
+    direct = [d for d in devices if d.get("direct_ready") and not d.get("error")]
+    is_conn = bool(bridge.status().get("connected"))
+    return {
+        "ok": bool(connected and is_conn),
+        "connected": is_conn,
+        "device_count": len(devices),
+        "direct_count": len(direct),
+        "devices": devices,
+    }
 
 
 def run() -> None:

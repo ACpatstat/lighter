@@ -849,3 +849,53 @@ input[type="range"] {
 .look-chip .look-star:hover { color: #fbbf24; }
 .look-chip .look-star.starred { color: #fbbf24; text-shadow: 0 0 10px rgba(251,191,36,0.8); }
 .look-chip.favorite { border-color: rgba(251,191,36,0.55); }
+
+/* ==================================================================== Lighter v2.6 */
+/* Per-device quick brightness & mute */
+.device-strip-hint { margin: 8px 0 0; font-size: 0.78rem; }
+.dev-pill.dev-ctl { flex-direction: column; align-items: stretch; gap: 6px; border-radius: 14px; padding: 8px 11px; min-width: 210px; }
+.dev-pill .dev-row { display: flex; align-items: center; gap: 7px; }
+.dev-pill .dev-row .dev-mode { margin-left: auto; }
+.dev-pill .dev-ctl-row { display: flex; align-items: center; gap: 8px; }
+.dev-pill.muted { border-color: rgba(100,116,139,0.6); }
+.dev-pill.muted .dev-dot { background: #64748b; box-shadow: none; }
+.dev-pill.dimmed { border-color: rgba(251,191,36,0.45); }
+.dev-mute-btn {
+  font: inherit; font-size: 0.7rem; font-weight: 700; letter-spacing: .04em; cursor: pointer;
+  padding: 2px 9px; border-radius: 999px; border: 1px solid rgba(34,197,94,0.55);
+  background: rgba(34,197,94,0.14); color: #4ade80; min-width: 40px;
+}
+.dev-mute-btn.is-muted { border-color: rgba(248,113,113,0.55); background: rgba(248,113,113,0.14); color: #f87171; }
+.dev-mute-btn:hover { filter: brightness(1.2); }
+.dev-bright { flex: 1 1 auto; min-width: 70px; height: 4px; accent-color: #00f0ff; cursor: pointer; }
+.dev-bright-val { font-size: 0.72rem; color: var(--muted); min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+#resetDeviceControlsBtn { border-color: rgba(251,191,36,0.5); color: #fbbf24; }
+
+/* Lighting Health popover */
+.health-wrap { position: relative; display: inline-flex; }
+.health-btn { cursor: pointer; }
+.health-btn .dot.ok, .health-btn .dot.good { background: #22c55e; }
+.health-popover {
+  position: absolute; top: calc(100% + 10px); right: 0; z-index: 60; width: min(380px, 92vw);
+  padding: 14px 16px; border-radius: 16px; border: 1px solid var(--border-hi);
+  background: rgba(10, 14, 24, 0.97); box-shadow: 0 18px 50px rgba(0,0,0,0.55);
+  text-align: left;
+}
+.health-popover.hidden { display: none; }
+.health-pop-head { display: flex; align-items: center; gap: 10px; }
+.health-pop-head strong { margin-right: auto; font-size: 1rem; }
+.health-close { background: none; border: none; color: var(--muted); font-size: 1.3rem; cursor: pointer; line-height: 1; }
+.health-close:hover { color: #fff; }
+.health-checks { list-style: none; margin: 10px 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.health-checks li { display: flex; gap: 9px; align-items: flex-start; }
+.health-checks .hc-dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 6px; flex: 0 0 9px; background: #64748b; }
+.health-checks li.ok .hc-dot { background: #22c55e; box-shadow: 0 0 8px rgba(34,197,94,0.8); }
+.health-checks li.bad .hc-dot { background: #f59e0b; box-shadow: 0 0 6px rgba(245,158,11,0.6); }
+.health-checks .hc-label { font-weight: 600; font-size: 0.86rem; }
+.health-checks .hc-detail { color: var(--muted); font-size: 0.78rem; }
+.health-actions { display: flex; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
+.health-actions-title { flex: 1 0 100%; font-size: 0.75rem; text-transform: uppercase; letter-spacing: .06em; }
+.health-actions .btn-favorite { padding: 6px 12px; border-radius: 10px; font-size: 0.82rem; }
+.health-action-result { margin-top: 8px; min-height: 1em; font-size: 0.8rem; }
+.health-action-result.ok { color: #4ade80; }
+.health-action-result.bad { color: #fbbf24; }
