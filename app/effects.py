@@ -523,6 +523,10 @@ class LightingEngine:
         # v2.8 status lighting overlay (bright pulse/flash, then smooth blend back)
         self._status_fx: Optional[Dict[str, Any]] = None
         self._status_queue: Deque[Dict[str, Any]] = deque()
+        # v2.9 Away Mode: render-only dim (never changes/saves self.brightness or the look)
+        self._away_on: bool = False
+        self._away_level: float = 0.0  # 0 = full look, 1 = fully eased to the away glow
+        self._away_last_t: Optional[float] = None
 
         self._load_config()
         self.audio.configure(selection=self.audio_device, sensitivity=self.audio_sensitivity)
@@ -792,6 +796,62 @@ class LightingEngine:
         if mix >= 0.999:
             eff_b = 100
         return blended, blended_dev, eff_b
+
+    # ---------------------------------------------------------- v2.9 away mode
+    AWAY_GLOW_PCT = 28
+    AWAY_EASE_S = 3.0
+
+    def set_away(self, active: bool) -> None:
+        """Enter (smooth ~3 s ease) or leave (instant) the Away glow. Render-only."""
+        with self._lock:
+            active = bool(active)
+            if not active and self._away_on:
+                self._away_level = 0.0  # instant restore: no lingering dim
+            self._away_on = active
+
+    def away_state(self) -> Dict[str, Any]:
+        with self._lock:
+            return {"on": bool(self._away_on), "level": round(self._away_level, 3)}
+
+    def _apply_away(
+        self,
+        frame: List[RGB],
+        device_palettes: Optional[Dict[int, List[RGB]]],
+        brightness: int,
+        t0: float,
+    ) -> Tuple[List[RGB], Optional[Dict[int, List[RGB]]], int]:
+        with self._lock:
+            on = self._away_on
+            level = self._away_level
+            last = self._away_last_t
+            dt = 0.06 if last is None else max(0.0, min(0.5, t0 - last))
+            self._away_last_t = t0
+            if on:
+                level = min(1.0, level + dt / self.AWAY_EASE_S)
+            else:
+                level = 0.0
+            self._away_level = level
+            palette = self._active_palette_rgb()
+        if level <= 0.0:
+            return frame, device_palettes, brightness
+        eased = level * level * (3.0 - 2.0 * level)  # smoothstep
+        n = max(len(frame), 8)
+        if not palette:
+            palette = [(255, 20, 20), (0, 230, 64)]
+        cycle = list(palette) + [palette[0]]
+        # Steady cohesive gradient of the active look's own colors (no animation, no randomness).
+        steady = [sample_palette(cycle, i / float(max(1, n - 1))) for i in range(n)]
+        if not frame:
+            frame = list(steady)
+        out = [lerp_rgb(frame[i % len(frame)], steady[i], eased) for i in range(n)]
+        out_dev = None
+        if device_palettes:
+            out_dev = {}
+            for did, cols in device_palettes.items():
+                out_dev[did] = [lerp_rgb(c, steady[i % n], eased) for i, c in enumerate(cols)]
+        glow = min(int(brightness), self.AWAY_GLOW_PCT) if brightness > 0 else 0
+        eff_b = int(round(brightness + (glow - brightness) * eased))
+        return out, out_dev, eff_b
 
     def get_alerts(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -1125,6 +1185,10 @@ class LightingEngine:
                     if self.style == "comet":
                         device_palettes = self._comet_devices(t0)
                     eff_brightness = brightness
+
+                frame, device_palettes, eff_brightness = self._apply_away(
+                    frame, device_palettes, eff_brightness, t0
+                )
 
                 frame, device_palettes, eff_brightness = self._apply_status_overlay(
                     frame, device_palettes, eff_brightness, t0

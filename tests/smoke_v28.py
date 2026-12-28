@@ -19,6 +19,13 @@ CONFIG = ROOT / "config.json"
 results = []
 
 
+def ver_at_least(v, want):
+    try:
+        return tuple(int(x) for x in str(v).split(".")) >= want
+    except Exception:
+        return False
+
+
 def check(name, cond, detail=""):
     results.append(bool(cond))
     print(("PASS " if cond else "FAIL ") + name + ((" - " + str(detail)) if detail else ""))
@@ -233,7 +240,7 @@ try:
             time.sleep(0.5)
 
     code, st = req("/api/state")
-    check("/api/state version 2.8.0", code == 200 and st.get("version") == "2.8.0", st.get("version"))
+    check("/api/state version >= 2.8.0", code == 200 and ver_at_least(st.get("version"), (2, 8, 0)), st.get("version"))
 
     req("/api/mode", "POST", {"mode": "theme", "theme_id": "christmas_eve", "use_custom_colors": False,
                               "style": "wave", "brightness": 100, "speed": 0.45})

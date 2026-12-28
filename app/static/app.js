@@ -942,24 +942,40 @@ async function loadQuickPresets() {
 }
 
 // ---- daily schedule
+const V29_SCENES = [
+  { id: "work", value: "scene:work", name: "Work" },
+  { id: "relax", value: "scene:relax", name: "Relax" },
+  { id: "evening", value: "scene:evening", name: "Evening" },
+];
+
 function schedulePresetOptions(selected) {
   // v2.4: grouped dropdown - Quick Presets + Your Saved Looks (saved looks use "preset:<name>").
+  // v2.9: + Scenes (scene:work / scene:relax / scene:evening), Favorite, and Themes (theme:<id>).
   const quickIds = new Set(v22.quick.map((q) => q.id));
   const lookNames = v22.savedPresets.map((p) => p.name);
+  const themes = (v22.schedule && v22.schedule.themes) || [];
   let sel = selected || "";
   if (sel.toLowerCase().startsWith("saved:")) sel = "preset:" + sel.slice(6);
+  else if (V29_SCENES.some((x) => x.id === sel.toLowerCase())) sel = "scene:" + sel.toLowerCase();
   else if (!quickIds.has(sel) && lookNames.includes(sel)) sel = "preset:" + sel;
+  else if (!sel.startsWith("theme:") && themes.some((t) => t.id === sel)) sel = "theme:" + sel;
   const opt = (v, t, chosen) => '<option value="' + escHtml(v) + '"' + (chosen ? " selected" : "") + ">" + escHtml(t) + "</option>";
-  let html = '<optgroup label="Quick Presets">' +
+  let html = '<optgroup label="Scenes">' +
+    V29_SCENES.map((x) => opt(x.value, x.name, sel === x.value)).join("") +
+    opt("favorite", "Favorite Look", sel === "favorite") + "</optgroup>";
+  html += '<optgroup label="Quick Presets">' +
     v22.quick.map((q) => opt(q.id, q.name, q.id === sel || ("quick:" + q.id) === sel)).join("") + "</optgroup>";
   let looks = lookNames.map((n) => opt("preset:" + n, n, sel === "preset:" + n)).join("");
-  let matched = quickIds.has(sel) || quickIds.has(sel.replace(/^quick:/, "")) || lookNames.some((n) => sel === "preset:" + n);
+  let themeOpts = themes.map((t) => opt(t.value, t.name, sel === t.value)).join("");
+  let matched = quickIds.has(sel) || quickIds.has(sel.replace(/^quick:/, "")) || lookNames.some((n) => sel === "preset:" + n)
+    || sel === "favorite" || V29_SCENES.some((x) => x.value === sel) || themes.some((t) => t.value === sel);
   if (sel && !matched) {
     const friendly = sel.replace(/^(preset:|saved:|theme:)/, "");
     const missing = sel.startsWith("preset:") || sel.startsWith("saved:");
     looks += opt(sel, missing ? friendly + " (deleted look)" : friendly, true);
   }
   html += '<optgroup label="Your Saved Looks">' + (looks || '<option disabled>No saved looks yet</option>') + "</optgroup>";
+  if (themeOpts) html += '<optgroup label="Themes">' + themeOpts + "</optgroup>";
   return html;
 }
 
@@ -980,11 +996,13 @@ function renderScheduleRows(rules) {
   }
   rules.forEach((r, i) => {
     const row = document.createElement("div");
-    row.className = "sched-row" + (r.enabled === false ? " disabled-row" : "");
+    row.className = "sched-row plain" + (r.enabled === false ? " disabled-row" : "");
     row.dataset.id = r.id || "";
     row.innerHTML = '<input type="checkbox" class="sched-on" title="Use this time"' + (r.enabled === false ? "" : " checked") + " />" +
-      '<input type="time" class="sched-time" value="' + escHtml(r.time || "08:00") + '" />' +
-      '<select class="sched-preset">' + schedulePresetOptions(r.preset) + "</select>" +
+      '<span class="sched-word">At</span>' +
+      '<input type="time" class="sched-time" aria-label="Time" value="' + escHtml(r.time || "08:00") + '" />' +
+      '<span class="sched-word">&rarr;</span>' +
+      '<select class="sched-preset" aria-label="Scene or look">' + schedulePresetOptions(r.preset) + "</select>" +
       '<button class="sched-del" title="Remove this time">&times;</button>';
     row.querySelector(".sched-on").addEventListener("change", (e) => {
       v22.schedDirty = true;
@@ -1002,7 +1020,7 @@ function renderScheduleStatus(res) {
   pill.className = "status-pill " + (res.enabled ? "on" : "off");
   const t = $("scheduleToggle");
   if (document.activeElement !== t) t.checked = !!res.enabled;
-  $("scheduleNext").textContent = res.next_text || (res.next_run ? "Next: " + res.next_run.human : "Next: \u2014");
+  $("scheduleNext").textContent = res.summary || res.next_text || (res.next_run ? "Next: " + res.next_run.human : "Next: \u2014");
   const last = res.last_triggered;
   $("scheduleLast").textContent = last
     ? "Last ran: " + (last.when || last.at) + " \u2192 " + (last.label || last.preset_name || last.preset) + (last.ok === false ? " (failed: " + (last.error || "") + ")" : "")
@@ -1060,7 +1078,7 @@ async function toggleSchedule() {
 function addScheduleRow() {
   v22.schedDirty = true;
   const rules = collectScheduleRows();
-  rules.push({ id: "", time: "20:00", preset: v22.quick[0]?.id || "focus", enabled: true });
+  rules.push({ id: "", time: "18:00", preset: "scene:evening", enabled: true });
   renderScheduleRows(rules);
 }
 
@@ -1846,3 +1864,98 @@ function bindV28() {
   setInterval(v28LoadStatus, 4000);
 }
 bindV28();
+
+
+// ---------------------------------------------------------------- v2.9: Scenes + Away Mode
+const v29 = { scenes: [], awayDirty: false };
+
+function renderSceneActive(activeId) {
+  document.querySelectorAll("#sceneGrid .scene-btn").forEach((b) => {
+    const on = b.dataset.id === activeId;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  const txt = $("scenesActiveText");
+  if (txt) {
+    const sc = v29.scenes.find((x) => x.id === activeId);
+    txt.textContent = sc ? "Active: " + sc.name : "Bright, cohesive one-tap scenes for any time of day";
+  }
+}
+
+async function loadScenes() {
+  const grid = $("sceneGrid");
+  if (!grid) return;
+  try {
+    const res = await api("/api/scenes");
+    v29.scenes = res.scenes || [];
+    grid.innerHTML = "";
+    for (const sc of v29.scenes) {
+      const b = document.createElement("button");
+      b.className = "scene-btn";
+      b.dataset.id = sc.id;
+      b.title = sc.description || sc.name;
+      const sw = (sc.swatches || []).map((c) => '<i style="background:' + escHtml(c) + '"></i>').join("");
+      b.innerHTML = '<span class="s-active-tag">ACTIVE</span><span class="s-icon">' + escHtml(sc.icon || "") + "</span>" +
+        '<span class="s-name">' + escHtml(sc.name) + '</span><span class="s-desc">' + escHtml(sc.description || "") + "</span>" +
+        '<span class="s-swatches">' + sw + "</span>";
+      b.addEventListener("click", async () => {
+        try {
+          const r = await api("/api/scenes/apply", { method: "POST", body: JSON.stringify({ scene: sc.id }) });
+          renderSceneActive(r.active ?? null);
+          if (typeof pollState === "function") pollState();
+          loadSchedule(false);
+        } catch (e) { console.error("Scene failed", e); }
+      });
+      grid.appendChild(b);
+    }
+    renderSceneActive(res.active ?? null);
+  } catch (e) { console.error(e); }
+}
+
+function renderAwayMode(res) {
+  const pill = $("awayModePill");
+  if (!pill) return;
+  pill.textContent = res.enabled ? (res.active ? "Away" : "On") : "Off";
+  pill.className = "status-pill " + (res.enabled ? "on" : "off");
+  const t = $("awayModeToggle");
+  if (t && document.activeElement !== t) t.checked = !!res.enabled;
+  const inp = $("awayIdleMinutes");
+  if (inp && document.activeElement !== inp && !v29.awayDirty) inp.value = res.idle_minutes ?? 10;
+  $("awayModeStatus").textContent = res.status_text || (res.enabled ? "Watching" : "Off");
+}
+
+async function loadAwayMode() {
+  if (!$("awayModeCard")) return;
+  try { renderAwayMode(await api("/api/away-mode")); } catch (e) { console.error(e); }
+}
+
+async function saveAwayMode(payload) {
+  const out = $("awayModeResult");
+  try {
+    const res = await api("/api/away-mode", { method: "POST", body: JSON.stringify(payload) });
+    v29.awayDirty = false;
+    renderAwayMode(res);
+    if (out) { out.textContent = "Saved."; setTimeout(() => { out.textContent = ""; }, 2000); }
+  } catch (e) {
+    if (out) out.textContent = "Please choose 1 to 120 minutes.";
+    loadAwayMode();
+  }
+}
+
+function bindV29() {
+  loadScenes();
+  setInterval(loadScenes, 15000);
+  $("awayModeToggle")?.addEventListener("change", (e) => saveAwayMode({ enabled: e.target.checked }));
+  const inp = $("awayIdleMinutes");
+  if (inp) {
+    inp.addEventListener("input", () => { v29.awayDirty = true; });
+    inp.addEventListener("change", () => {
+      const v = parseInt(inp.value, 10);
+      if (!Number.isFinite(v)) { loadAwayMode(); return; }
+      saveAwayMode({ idle_minutes: Math.max(1, Math.min(120, v)) });
+    });
+  }
+  loadAwayMode();
+  setInterval(loadAwayMode, 5000);
+}
+bindV29();

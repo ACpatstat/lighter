@@ -102,6 +102,10 @@ try:
     check("saved look appears in schedule options as preset:<name>",
           any(o["value"] == "preset:" + LOOK for o in sch.get("saved_looks", [])), sch.get("saved_looks"))
 
+    # Deterministic timing: the scheduler fires a rule only during its exact minute, so if the
+    # current minute is nearly over, wait for the next one before scheduling "now".
+    if datetime.now().second > 30:
+        time.sleep(61 - datetime.now().second)
     now_hm = datetime.now().strftime("%H:%M")
     rules = orig_rules + [{"id": "v24_smoke", "time": now_hm, "preset": "preset:" + LOOK, "enabled": True}]
     code, sch = req("/api/schedule", "POST", {"rules": rules})

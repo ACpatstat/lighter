@@ -49,8 +49,10 @@ from .device_controls import DeviceControlStore
 from .game_mode import GAME_MODE_PRESET, GameModeStore
 from .recovery import AutoRecoveryWatcher
 from .status_lighting import EVENTS as STATUS_EVENTS, StatusLightingManager
+from . import scenes as scenes_mod
+from .away_mode import AwayModeManager
 
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -68,6 +70,7 @@ device_controls = DeviceControlStore(STATE_DIR)
 bridge.device_controls = device_controls
 game_mode = GameModeStore(STATE_DIR)
 status_lighting = StatusLightingManager(STATE_DIR, engine)
+away_mode = AwayModeManager(STATE_DIR, engine, game_mode_active=lambda: game_mode.is_active())
 
 
 # ------------------------------------------------------------------ v2.2: quick presets + daily schedule
@@ -96,6 +99,14 @@ def _find_saved_look(name: str) -> Optional[str]:
 
 def _preset_display_name(target: str) -> str:
     t = str(target or "").strip()
+    sid = scenes_mod.normalize_scene(t)
+    if sid == scenes_mod.FAVORITE_ID:
+        try:
+            return "Favorite (" + str(favorite_info().get("name") or "Christmas Eve") + ")"
+        except Exception:
+            return "Favorite"
+    if sid is not None and (t.lower().startswith("scene:") or (sid in scenes_mod.SCENE_BY_ID and not _find_saved_look(t))):
+        return str(scenes_mod.SCENE_BY_ID[sid]["name"])
     saved = _saved_look_name(t)
     if saved is not None:
         return _find_saved_look(saved) or saved
@@ -122,10 +133,21 @@ def _apply_saved_look(name: str) -> Dict[str, Any]:
     return engine.update_settings(PresetStore.to_settings(preset))
 
 
+def _clear_game_mode_for_manual_look() -> None:
+    if game_mode.is_active():
+        game_mode.clear_active()
+        engine.update_settings({"ambient_vivid_floor": False})
+
+
 def apply_schedule_target(target: str) -> Dict[str, Any]:
-    # Apply a quick preset, a saved look ("preset:Name", "saved:Name" or bare name) or a theme.
+    # Apply a scene, the Favorite Look, a quick preset, a saved look ("preset:Name", "saved:Name" or bare name) or a theme.
     t = str(target or "").strip()
     low = t.lower()
+    sid = scenes_mod.normalize_scene(t)
+    if sid == scenes_mod.FAVORITE_ID:
+        return apply_favorite()
+    if sid is not None and (low.startswith("scene:") or (sid in scenes_mod.SCENE_BY_ID and not _find_saved_look(t))):
+        return scenes_mod.apply(engine, sid)
     if low.startswith("quick:"):
         return quick_presets.apply(engine, t[6:])
     saved = _saved_look_name(t)
@@ -146,9 +168,14 @@ def apply_schedule_target(target: str) -> Dict[str, Any]:
 
 
 def validate_schedule_target(target: str) -> str:
-    """Normalize a schedule target; raise ValueError if it is not a known quick preset or saved look."""
+    """Normalize a schedule target; raise ValueError if it is not a known scene, quick preset or saved look."""
     t = str(target or "").strip()
     low = t.lower()
+    sid = scenes_mod.normalize_scene(t)
+    if sid == scenes_mod.FAVORITE_ID:
+        return "favorite"
+    if sid is not None and (low.startswith("scene:") or (sid in scenes_mod.SCENE_BY_ID and not _find_saved_look(t))):
+        return "scene:" + sid
     saved = _saved_look_name(t)
     if saved is not None:
         if not saved:
@@ -168,13 +195,16 @@ def validate_schedule_target(target: str) -> str:
         return "preset:" + real
     if t in THEMES_BY_ID:
         return t
-    raise ValueError("Unknown schedule preset: " + t + " (choose a Quick Preset or one of Your Saved Looks)")
+    raise ValueError("Unknown schedule preset: " + t + " (choose a Scene, your Favorite, a Quick Preset or one of Your Saved Looks)")
 
 
 def schedule_options() -> Dict[str, Any]:
     quick = [{"id": p["id"], "value": p["id"], "name": p["name"]} for p in quick_presets.QUICK_PRESETS]
     looks = [{"name": p["name"], "value": "preset:" + p["name"]} for p in presets.list().get("presets", [])]
-    return {"quick_presets": quick, "saved_looks": looks}
+    scenes = [{"id": s["id"], "value": "scene:" + s["id"], "name": s["name"]} for s in scenes_mod.SCENES]
+    scenes.append({"id": "favorite", "value": "favorite", "name": "Favorite"})
+    themes = [{"id": t.get("id"), "value": "theme:" + str(t.get("id")), "name": t.get("name")} for t in THEMES]
+    return {"quick_presets": quick, "saved_looks": looks, "scenes": scenes, "themes": themes}
 
 
 from .themes import THEMES_BY_ID  # noqa: E402
@@ -278,9 +308,11 @@ async def lifespan(_app: FastAPI):
     usb_watcher.start()
     recovery_watcher.start()
     status_lighting.start()
+    away_mode.start()
     try:
         yield
     finally:
+        away_mode.stop()
         status_lighting.stop()
         recovery_watcher.stop()
         usb_watcher.stop()
@@ -480,6 +512,19 @@ def get_state() -> Dict[str, Any]:
     except Exception:
         state["favorite"] = None
     state["game_mode"] = game_mode.state_summary()
+    try:
+        state["active_scene"] = scenes_mod.detect_active(state)
+    except Exception:
+        state["active_scene"] = None
+    try:
+        state["away_mode"] = away_mode.state_summary()
+    except Exception:
+        state["away_mode"] = None
+    try:
+        sch = scheduler.status()
+        state["schedule"] = {"enabled": sch.get("enabled"), "summary": sch.get("summary"), "next_run": sch.get("next_run")}
+    except Exception:
+        state["schedule"] = None
     state["recovery"] = recovery_watcher.status(recent_limit=3)
     state["usb_watcher"] = usb_watcher.status()
     state["logging"] = logging_status()
@@ -1071,6 +1116,7 @@ def apply_quick_preset(preset_id: str) -> Dict[str, Any]:
 class ScheduleUpdate(BaseModel):
     enabled: Optional[bool] = None
     rules: Optional[List[Dict[str, Any]]] = None
+    rows: Optional[List[Dict[str, Any]]] = None
     add: Optional[Dict[str, Any]] = None
     update: Optional[Dict[str, Any]] = None
     remove: Optional[str] = None
@@ -1429,3 +1475,62 @@ async def trigger_status_lighting(request: Request) -> Any:
     detail = str(body.get("detail") or "")
     return status_lighting.fire(event, detail=detail, source="trigger")
 
+
+
+# ------------------------------------------------------------------ v2.9: curated scenes
+class SceneApply(BaseModel):
+    scene: str
+
+
+def _apply_scene(scene: str) -> Dict[str, Any]:
+    sid = scenes_mod.normalize_scene(scene)
+    if sid is None:
+        raise HTTPException(status_code=404, detail="Scene not found: " + str(scene))
+    _clear_game_mode_for_manual_look()
+    if sid == scenes_mod.FAVORITE_ID:
+        res = apply_favorite()
+        res["scene"] = "favorite"
+    else:
+        res = scenes_mod.apply(engine, sid)
+        res["scene"] = sid
+    res["active"] = scenes_mod.detect_active(engine.get_state())
+    res["state"] = get_state()
+    return res
+
+
+@app.get("/api/scenes")
+def get_scenes() -> Dict[str, Any]:
+    try:
+        fav = favorite_info()
+    except Exception:
+        fav = None
+    return scenes_mod.public_list(engine.get_state(), fav)
+
+
+@app.post("/api/scenes/apply")
+def apply_scene(body: SceneApply) -> Dict[str, Any]:
+    return _apply_scene(body.scene)
+
+
+@app.post("/api/scenes/{scene_id}/apply")
+def apply_scene_by_id(scene_id: str) -> Dict[str, Any]:
+    return _apply_scene(scene_id)
+
+
+# ------------------------------------------------------------------ v2.9: idle Away Mode (off by default)
+class AwayModeUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    idle_minutes: Optional[float] = None
+
+
+@app.get("/api/away-mode")
+def get_away_mode() -> Dict[str, Any]:
+    return away_mode.poll_once()
+
+
+@app.post("/api/away-mode")
+def update_away_mode(body: AwayModeUpdate) -> Dict[str, Any]:
+    try:
+        return away_mode.update(body.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

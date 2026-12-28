@@ -1,4 +1,4 @@
-"""Lighter v2.2 optional Daily Schedule.
+"""Lighter v2.2 optional Daily Schedule (v2.9: plain-English Time-of-Day Scene Scheduler).
 
 Persisted to state/schedule.json. OFF by default, so it never changes the lights
 until the user turns it on. A lightweight background thread checks local system
@@ -109,6 +109,7 @@ class DailyScheduler:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
+                "version": 2,
                 "enabled": self.enabled,
                 "rules": self.rules,
                 "last_triggered": self.last_triggered,
@@ -131,7 +132,7 @@ class DailyScheduler:
             if strict:
                 raise
             return None
-        preset = str(raw.get("preset", raw.get("target", "")) or "").strip()
+        preset = str(raw.get("preset", raw.get("target", raw.get("scene", ""))) or "").strip()
         if not preset:
             if strict:
                 raise ValueError("Each schedule rule needs a preset")
@@ -149,7 +150,7 @@ class DailyScheduler:
             "id": rid,
             "time": t,
             "preset": preset[:80],
-            "label": label or self.preset_name(preset),
+            "label": self.preset_name(preset) if (not label or label.startswith(("scene:", "preset:", "saved:", "theme:", "quick:"))) else label,
             "enabled": bool(raw.get("enabled", True)),
         }
 
@@ -195,15 +196,33 @@ class DailyScheduler:
                 next_text = "Schedule is off"
                 if nxt:
                     next_text += " (would run " + nxt["human"][0].lower() + nxt["human"][1:] + ")"
+                summary = "Off — turn on to switch scenes automatically"
             elif nxt:
                 next_text = "Next: " + nxt["human"]
+                when = "" if nxt["human"].startswith("Today") else " tomorrow"
+                summary = "Next: %s at %s%s" % (nxt["label"], friendly_time(nxt["time"]), when)
             else:
                 next_text = "No schedule times are turned on"
+                summary = "On — add a time below to switch scenes automatically"
             out = {
                 "enabled": self.enabled,
                 "rules": rules,
+                "rows": [
+                    {
+                        "id": r["id"],
+                        "time": r["time"],
+                        "time_friendly": r["time_friendly"],
+                        "target": r["preset"],
+                        "name": r["preset_name"],
+                        "enabled": r["enabled"],
+                        "text": "At %s → %s" % (r["time_friendly"], r["preset_name"]),
+                    }
+                    for r in rules
+                ],
                 "next_run": nxt,
                 "next_text": next_text,
+                "summary": summary,
+                "schema_version": 2,
                 "last_triggered": dict(self.last_triggered) if self.last_triggered else None,
                 "running": bool(self._thread and self._thread.is_alive()),
                 "local_time": now.strftime("%Y-%m-%d %H:%M"),
@@ -221,6 +240,12 @@ class DailyScheduler:
         with self._lock:
             if payload.get("enabled") is not None:
                 self.enabled = bool(payload["enabled"])
+            if payload.get("rules") is None and payload.get("rows") is not None:
+                payload = dict(payload)
+                payload["rules"] = [
+                    ({**r, "preset": r.get("preset", r.get("target"))} if isinstance(r, dict) else r)
+                    for r in (payload["rows"] if isinstance(payload["rows"], list) else [payload["rows"]])
+                ]
             if payload.get("rules") is not None:
                 if not isinstance(payload["rules"], list):
                     raise ValueError("rules must be a list")

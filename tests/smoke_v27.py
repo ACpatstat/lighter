@@ -18,6 +18,13 @@ CONFIG = ROOT / "config.json"
 results = []
 
 
+def ver_at_least(v, want):
+    try:
+        return tuple(int(x) for x in str(v).split(".")) >= want
+    except Exception:
+        return False
+
+
 def check(name, cond, detail=""):
     results.append(bool(cond))
     print(("PASS " if cond else "FAIL ") + name + ((" - " + str(detail)) if detail else ""))
@@ -195,8 +202,8 @@ try:
             time.sleep(0.5)
 
     code, st = req("/api/state")
-    check("/api/state version 2.8.0", code == 200 and st.get("version") == "2.8.0", st.get("version"))
-    check("/api/health version 2.8.0", req("/api/health")[1].get("version") == "2.8.0")
+    check("/api/state version >= 2.8.0", code == 200 and ver_at_least(st.get("version"), (2, 8, 0)), st.get("version"))
+    check("/api/health version >= 2.8.0", ver_at_least(req("/api/health")[1].get("version"), (2, 8, 0)))
 
     # ---------------- Recovery endpoints & health summary
     code, rec = req("/api/recovery/log")
@@ -207,8 +214,8 @@ try:
 
     code, hs = req("/api/health/summary")
     ids = [c["id"] for c in hs.get("checks", [])]
-    check("GET /api/health/summary v2.8.0 + recovery check",
-          code == 200 and hs.get("version") == "2.8.0" and "recovery" in ids and isinstance(hs.get("recovery"), dict),
+    check("GET /api/health/summary >= v2.8.0 + recovery check",
+          code == 200 and ver_at_least(hs.get("version"), (2, 8, 0)) and "recovery" in ids and isinstance(hs.get("recovery"), dict),
           (hs.get("version"), ids))
 
     # ---------------- Game Mode ON -> double-ON -> Back to Normal
