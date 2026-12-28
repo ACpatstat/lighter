@@ -454,18 +454,46 @@
           </div>
         </section>
 
-        <!-- v2.1: SysWatch Alerts -->
+        <!-- v2.8: Status Lighting (includes the SysWatch Alerts view) -->
         <section class="card" id="syswatchCard">
           <div class="card-head">
-            <h2>SysWatch Alerts</h2>
+            <h2>Status Lighting</h2>
+            <span class="status-pill on" id="statusLightingBadge">Local-only</span>
             <span class="status-pill off" id="syswatchPill">Checking...</span>
           </div>
+          <p class="hint">Your lights can briefly react to things happening on this PC, then smoothly go back to your look. Everything stays on this computer.</p>
+          <div class="status-events" id="statusLightingEvents">
+            <div class="status-event" data-event="syswatch_alert">
+              <div class="status-event-main">
+                <div class="status-event-title"><span class="status-dot crimson"></span><strong>SysWatch Live Watch Alert</strong></div>
+                <div class="hint">Bright crimson-and-amber pulse when SysWatch spots a problem.</div>
+                <div class="status-event-state" id="statusSyswatchState">Checking...</div>
+              </div>
+              <div class="status-event-actions">
+                <button class="btn btn-small" id="statusSyswatchToggle" aria-pressed="true">On</button>
+                <button class="btn btn-small btn-amber" id="statusSyswatchTest">Test</button>
+              </div>
+            </div>
+            <div class="status-event" data-event="hub_sync">
+              <div class="status-event-main">
+                <div class="status-event-title"><span class="status-dot emerald"></span><strong>Master Hub GitHub Sync</strong></div>
+                <div class="hint">Bright emerald-green flash when Master Hub finishes syncing with GitHub.</div>
+                <div class="status-event-state" id="statusHubState">Checking...</div>
+              </div>
+              <div class="status-event-actions">
+                <button class="btn btn-small" id="statusHubToggle" aria-pressed="true">On</button>
+                <button class="btn btn-small" id="statusHubTest">Test</button>
+              </div>
+            </div>
+          </div>
+          <span class="hint" id="statusLightingResult"></span>
+          <div class="status-sw-subhead">Latest SysWatch alert</div>
           <div class="syswatch-latest" id="syswatchLatest">
             <div class="empty-state">Listening for SysWatch alerts &mdash; no alerts yet</div>
           </div>
           <p class="hint">SysWatch watches your PC. When it spots a problem, Lighter flashes your lights, then goes back to your lighting.</p>
           <div class="v21-actions">
-            <button class="btn btn-small btn-amber" id="syswatchTestBtn">&#9889; Test Alert Flash</button>
+            <button class="btn btn-small btn-amber" id="syswatchTestBtn">&#9889; Test Classic Alert Flash</button>
             <span class="hint" id="syswatchTestResult"></span>
           </div>
         </section>

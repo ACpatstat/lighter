@@ -195,8 +195,8 @@ try:
             time.sleep(0.5)
 
     code, st = req("/api/state")
-    check("/api/state version 2.7.0", code == 200 and st.get("version") == "2.7.0", st.get("version"))
-    check("/api/health version 2.7.0", req("/api/health")[1].get("version") == "2.7.0")
+    check("/api/state version 2.8.0", code == 200 and st.get("version") == "2.8.0", st.get("version"))
+    check("/api/health version 2.8.0", req("/api/health")[1].get("version") == "2.8.0")
 
     # ---------------- Recovery endpoints & health summary
     code, rec = req("/api/recovery/log")
@@ -207,8 +207,8 @@ try:
 
     code, hs = req("/api/health/summary")
     ids = [c["id"] for c in hs.get("checks", [])]
-    check("GET /api/health/summary v2.7.0 + recovery check",
-          code == 200 and hs.get("version") == "2.7.0" and "recovery" in ids and isinstance(hs.get("recovery"), dict),
+    check("GET /api/health/summary v2.8.0 + recovery check",
+          code == 200 and hs.get("version") == "2.8.0" and "recovery" in ids and isinstance(hs.get("recovery"), dict),
           (hs.get("version"), ids))
 
     # ---------------- Game Mode ON -> double-ON -> Back to Normal

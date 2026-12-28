@@ -8,7 +8,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -520,6 +520,9 @@ class LightingEngine:
         self._alert_level: str = "info"
         self._alert_message: str = ""
         self._alert_log: Deque[Dict[str, Any]] = deque(maxlen=25)
+        # v2.8 status lighting overlay (bright pulse/flash, then smooth blend back)
+        self._status_fx: Optional[Dict[str, Any]] = None
+        self._status_queue: Deque[Dict[str, Any]] = deque()
 
         self._load_config()
         self.audio.configure(selection=self.audio_device, sensitivity=self.audio_sensitivity)
@@ -672,6 +675,123 @@ class LightingEngine:
             self._alert_color_override = tuple(color) if color is not None else None
             self._alert_log.appendleft(entry)
         return entry
+
+    # ---------------------------------------------------------- v2.8 status lighting
+    STATUS_EFFECTS = {
+        "crimson_amber_pulse": {"duration": 3.5, "hold": 0.72},
+        "emerald_flash": {"duration": 2.5, "hold": 0.68},
+    }
+
+    def trigger_status_effect(self, effect: str, duration: Optional[float] = None) -> str:
+        """Queue or start a bright status overlay. Returns played | queued | coalesced."""
+        spec = self.STATUS_EFFECTS.get(effect)
+        if not spec:
+            raise ValueError("unknown status effect")
+        dur = float(duration if duration is not None else spec["duration"])
+        dur = max(1.0, min(8.0, dur))
+        now = time.monotonic()
+        with self._lock:
+            cur = self._status_fx
+            if cur and now < cur["until"]:
+                if cur["effect"] == effect:
+                    return "coalesced"
+                if any(q["effect"] == effect for q in self._status_queue):
+                    return "coalesced"
+                if len(self._status_queue) >= 2:
+                    return "coalesced"
+                self._status_queue.append({"effect": effect, "duration": dur, "hold": spec["hold"]})
+                return "queued"
+            self._status_fx = {
+                "effect": effect,
+                "start": now,
+                "until": now + dur,
+                "duration": dur,
+                "hold": spec["hold"],
+            }
+            return "played"
+
+    def status_effect_state(self) -> Dict[str, Any]:
+        now = time.monotonic()
+        with self._lock:
+            cur = self._status_fx
+            active = bool(cur and now < cur["until"])
+            return {
+                "active": active,
+                "effect": cur["effect"] if active else None,
+                "remaining_s": round(max(0.0, cur["until"] - now), 2) if active else 0.0,
+                "queued": [q["effect"] for q in self._status_queue],
+            }
+
+    def _status_frame(self, effect: str, t0: float, start: float) -> List[RGB]:
+        elapsed = max(0.0, t0 - start)
+        if effect == "emerald_flash":
+            # Two bright confirmation pulses, never dropping below ~82% intensity.
+            pulse = 0.88 + 0.12 * (0.5 + 0.5 * math.sin(elapsed * 2.0 * math.pi * 1.6))
+            base = (0, 230, 118)
+            return [scale_rgb(base, pulse)] * 8
+        # Crimson-and-amber: a cohesive wave between two vivid colors, floor ~80%.
+        crimson = (255, 23, 68)
+        amber = (255, 176, 0)
+        out: List[RGB] = []
+        for i in range(8):
+            phase = 0.5 + 0.5 * math.sin(elapsed * 2.0 * math.pi * 1.15 - i * 0.55)
+            col = lerp_rgb(crimson, amber, phase)
+            intensity = 0.88 + 0.12 * (0.5 + 0.5 * math.sin(elapsed * 2.0 * math.pi * 1.15))
+            out.append(scale_rgb(col, intensity))
+        return out
+
+    def _apply_status_overlay(
+        self,
+        frame: List[RGB],
+        device_palettes: Optional[Dict[int, List[RGB]]],
+        brightness: int,
+        t0: float,
+    ) -> Tuple[List[RGB], Optional[Dict[int, List[RGB]]], int]:
+        with self._lock:
+            cur = self._status_fx
+            if cur and t0 >= cur["until"]:
+                if self._status_queue:
+                    nxt = self._status_queue.popleft()
+                    cur = {
+                        "effect": nxt["effect"],
+                        "start": t0,
+                        "until": t0 + nxt["duration"],
+                        "duration": nxt["duration"],
+                        "hold": nxt["hold"],
+                    }
+                    self._status_fx = cur
+                else:
+                    self._status_fx = None
+                    cur = None
+            fx = dict(cur) if cur else None
+        if not fx:
+            return frame, device_palettes, brightness
+        status = self._status_frame(fx["effect"], t0, fx["start"])
+        progress = (t0 - fx["start"]) / max(0.001, fx["duration"])
+        hold = float(fx["hold"])
+        if progress <= hold:
+            mix = 1.0
+        else:
+            u = min(1.0, (progress - hold) / max(0.001, 1.0 - hold))
+            # smoothstep so the return is gentle, not a snap
+            mix = 1.0 - (u * u * (3.0 - 2.0 * u))
+        if not frame:
+            frame = [(0, 0, 0)] * 8
+        blended = [lerp_rgb(frame[i % len(frame)], status[i % len(status)], mix) for i in range(max(len(frame), 8))]
+        blended_dev = None
+        if device_palettes and mix < 1.0:
+            blended_dev = {}
+            for did, cols in device_palettes.items():
+                blended_dev[did] = [
+                    lerp_rgb(c, status[i % len(status)], mix) for i, c in enumerate(cols)
+                ]
+        elif device_palettes and mix >= 1.0:
+            blended_dev = None
+        eff_b = int(round(brightness + (100 - brightness) * mix))
+        eff_b = max(brightness, min(100, eff_b))
+        if mix >= 0.999:
+            eff_b = 100
+        return blended, blended_dev, eff_b
 
     def get_alerts(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -1005,6 +1125,10 @@ class LightingEngine:
                     if self.style == "comet":
                         device_palettes = self._comet_devices(t0)
                     eff_brightness = brightness
+
+                frame, device_palettes, eff_brightness = self._apply_status_overlay(
+                    frame, device_palettes, eff_brightness, t0
+                )
 
                 # Update preview colors (reflecting brightness so UI matches hardware)
                 b_scale = max(0.0, min(1.0, eff_brightness / 100.0))

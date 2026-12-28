@@ -48,8 +48,9 @@ from .favorite import FavoriteStore
 from .device_controls import DeviceControlStore
 from .game_mode import GAME_MODE_PRESET, GameModeStore
 from .recovery import AutoRecoveryWatcher
+from .status_lighting import EVENTS as STATUS_EVENTS, StatusLightingManager
 
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.8.0"
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -66,6 +67,7 @@ engine.frame_listeners.append(external_leds.push)
 device_controls = DeviceControlStore(STATE_DIR)
 bridge.device_controls = device_controls
 game_mode = GameModeStore(STATE_DIR)
+status_lighting = StatusLightingManager(STATE_DIR, engine)
 
 
 # ------------------------------------------------------------------ v2.2: quick presets + daily schedule
@@ -275,9 +277,11 @@ async def lifespan(_app: FastAPI):
     scheduler.start()
     usb_watcher.start()
     recovery_watcher.start()
+    status_lighting.start()
     try:
         yield
     finally:
+        status_lighting.stop()
         recovery_watcher.stop()
         usb_watcher.stop()
         scheduler.stop()
@@ -325,19 +329,14 @@ def _syswatch_loop() -> None:
                         # Baseline: don't re-flash an alert that existed before Lighter started.
                         seen_id = alert_id
                         first = False
+                        status_lighting.baseline_syswatch_file(data)
                     elif alert_id is not None and alert_id != seen_id:
                         seen_id = alert_id
                         severity = str(data.get("severity", data.get("level", ""))).strip().lower()
                         if severity in ("critical", "error", "warning"):
-                            level = "warning" if severity == "warning" else "critical"
-                            parts = [str(data.get(k)).strip() for k in ("title", "detail", "action") if data.get(k)]
-                            message = " - ".join(parts) or f"SysWatch {severity} alert"
-                            try:
-                                duration = float(data.get("duration", 10.0))
-                            except Exception:
-                                duration = 10.0
-                            engine.trigger_alert(level=level, message=message, duration=duration)
-                            syswatch_status["handled"] = int(syswatch_status["handled"]) + 1
+                            # v2.8: bright crimson-and-amber status pulse (shared dedupe with the API poller).
+                            if status_lighting.note_syswatch_alert(data, source="syswatch-file"):
+                                syswatch_status["handled"] = int(syswatch_status["handled"]) + 1
                     syswatch_status["last_alert_id"] = seen_id
             else:
                 first = False
@@ -1366,3 +1365,67 @@ def run() -> None:
 
 if __name__ == "__main__":
     run()
+
+# ------------------------------------------------------------------ v2.8: Status Lighting
+class StatusLightingUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    events: Optional[Dict[str, Any]] = None
+    syswatch_alert: Optional[Any] = None
+    hub_sync: Optional[Any] = None
+
+
+class StatusLightingEvent(BaseModel):
+    event: str
+    detail: Optional[str] = None
+
+
+def _status_event_name(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+@app.get("/api/status-lighting")
+def get_status_lighting() -> Dict[str, Any]:
+    return status_lighting.snapshot()
+
+
+@app.post("/api/status-lighting")
+async def set_status_lighting(request: Request) -> Dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    return status_lighting.update(body)
+
+
+@app.post("/api/status-lighting/test")
+async def test_status_lighting(request: Request) -> Dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    event = _status_event_name((body or {}).get("event") if isinstance(body, dict) else "")
+    if event not in STATUS_EVENTS:
+        raise HTTPException(status_code=400, detail="event must be syswatch_alert or hub_sync")
+    # Test previews always play, even if the event toggle is Off, so Alan can try them safely.
+    return status_lighting.fire(event, detail="Test preview", source="lighter-ui", test=True)
+
+
+@app.post("/api/status-lighting/trigger")
+async def trigger_status_lighting(request: Request) -> Any:
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        return JSONResponse({"ok": False, "error": "localhost_only"}, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    event = _status_event_name(body.get("event"))
+    if event not in STATUS_EVENTS:
+        raise HTTPException(status_code=400, detail="event must be syswatch_alert or hub_sync")
+    detail = str(body.get("detail") or "")
+    return status_lighting.fire(event, detail=detail, source="trigger")
+

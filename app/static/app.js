@@ -1774,3 +1774,75 @@ function initV27() {
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initV27);
 else initV27();
+
+// ---------------------------------------------------------------- v2.8: Status Lighting
+const v28Status = {
+  map: {
+    syswatch_alert: { toggle: "statusSyswatchToggle", test: "statusSyswatchTest", state: "statusSyswatchState" },
+    hub_sync: { toggle: "statusHubToggle", test: "statusHubTest", state: "statusHubState" },
+  },
+};
+
+function v28RenderStatus(data) {
+  if (!data || !data.events) return;
+  for (const [ev, ids] of Object.entries(v28Status.map)) {
+    const info = data.events[ev] || {};
+    const btn = $(ids.toggle);
+    const st = $(ids.state);
+    if (btn) {
+      btn.textContent = info.enabled ? "On" : "Off";
+      btn.setAttribute("aria-pressed", info.enabled ? "true" : "false");
+      btn.dataset.enabled = info.enabled ? "1" : "0";
+    }
+    if (st) st.textContent = info.status || (info.reachable ? "Ready" : "Waiting for local service");
+  }
+}
+
+async function v28LoadStatus() {
+  try {
+    v28RenderStatus(await api("/api/status-lighting"));
+  } catch (e) { console.error(e); }
+}
+
+async function v28Toggle(ev) {
+  const btn = $(v28Status.map[ev].toggle);
+  const next = !(btn && btn.dataset.enabled === "1");
+  try {
+    const body = { events: {} };
+    body.events[ev] = { enabled: next };
+    v28RenderStatus(await api("/api/status-lighting", { method: "POST", body: JSON.stringify(body) }));
+  } catch (e) {
+    const out = $("statusLightingResult");
+    if (out) out.textContent = "Could not save that setting.";
+  }
+}
+
+async function v28Test(ev) {
+  const out = $("statusLightingResult");
+  const btn = $(v28Status.map[ev].test);
+  if (btn) btn.disabled = true;
+  if (out) out.textContent = ev === "hub_sync" ? "Flashing bright emerald green..." : "Pulsing bright crimson and amber...";
+  try {
+    const res = await api("/api/status-lighting/test", { method: "POST", body: JSON.stringify({ event: ev }) });
+    const wait = Math.round(((res.duration_s || 3) + 0.4) * 1000);
+    setTimeout(() => {
+      const back = res.restores_to || {};
+      if (out) out.textContent = "Done. Your lights went back to " + (back.mode === "theme" ? (back.theme_id || "your theme") : (back.mode || "your lighting")) + ".";
+      if (btn) btn.disabled = false;
+      v28LoadStatus();
+    }, wait);
+  } catch (e) {
+    if (out) out.textContent = "Test failed.";
+    if (btn) btn.disabled = false;
+  }
+}
+
+function bindV28() {
+  $("statusSyswatchToggle")?.addEventListener("click", () => v28Toggle("syswatch_alert"));
+  $("statusHubToggle")?.addEventListener("click", () => v28Toggle("hub_sync"));
+  $("statusSyswatchTest")?.addEventListener("click", () => v28Test("syswatch_alert"));
+  $("statusHubTest")?.addEventListener("click", () => v28Test("hub_sync"));
+  v28LoadStatus();
+  setInterval(v28LoadStatus, 4000);
+}
+bindV28();

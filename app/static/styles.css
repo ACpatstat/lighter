@@ -933,3 +933,17 @@ input[type="range"] {
 .health-recovery-list .rec-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex: 0 0 8px; background: #22c55e; }
 .health-recovery-list li.bad .rec-dot { background: #f59e0b; }
 .health-recovery-list .rec-main { color: var(--text); font-weight: 600; }
+
+/* v2.8: Status Lighting */
+.status-events { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.status-event { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.04); border: 1px solid var(--border); }
+.status-event-title { display: flex; align-items: center; gap: 8px; }
+.status-event-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+.status-event-state { font-size: 0.8rem; margin-top: 3px; color: var(--muted); }
+.status-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.status-dot.crimson { background: linear-gradient(135deg, #ff1744, #ffb000); box-shadow: 0 0 8px rgba(255, 80, 40, 0.7); }
+.status-dot.emerald { background: #00e676; box-shadow: 0 0 8px rgba(0, 230, 118, 0.7); }
+.status-event-actions .btn[aria-pressed="true"] { background: #0f7a45; border-color: #22c55e; color: #fff; }
+.status-event-actions .btn[aria-pressed="false"] { opacity: 0.75; }
+.status-sw-subhead { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-top: 10px; }
+@media (max-width: 640px) { .status-event { flex-direction: column; align-items: flex-start; } }
