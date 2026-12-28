@@ -1662,3 +1662,115 @@ function initV26() {
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initV26);
 else initV26();
+
+// ---------------------------------------------------------------- v2.7: Game Mode & Auto-Recovery UI
+const v27 = { active: false, busy: false, previousLabel: null };
+
+function v27ReasonLabel(reason) {
+  if (reason === "sleep_wake") return "Sleep / Wake";
+  if (reason === "openrgb_disconnect") return "OpenRGB Reconnect";
+  if (reason === "device_drop") return "Device Drop";
+  return String(reason || "Auto-Recovery");
+}
+
+function v27ShortTime(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (!isNaN(d.getTime())) {
+      return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    }
+  } catch (e) {}
+  return String(iso).slice(11, 16);
+}
+
+function v27PaintGameMode(state) {
+  const gm = (state && state.game_mode) || {};
+  const active = !!gm.active;
+  v27.active = active;
+  const fallbackName = (state && state.favorite && state.favorite.name) || "Christmas Eve";
+  const prevLabel = gm.previous_label || fallbackName;
+  v27.previousLabel = prevLabel;
+
+  const btn = $("gameModeBtn");
+  const icon = $("gameModeIcon");
+  const text = $("gameModeBtnText");
+  const pill = $("gameModePill");
+  const sub = $("gameModeSublabel");
+
+  if (btn) btn.classList.toggle("active", active);
+  if (icon) icon.textContent = active ? "\u21A9" : "\uD83C\uDFAE";
+  if (text) text.textContent = active ? "Back to Normal" : "Game Mode";
+  if (pill) pill.classList.toggle("hidden", !active);
+  if (sub) sub.textContent = active ? ("Restore " + prevLabel) : "Vivid Screen Sync";
+}
+
+async function v27ToggleGameMode() {
+  const btn = $("gameModeBtn");
+  if (!btn || v27.busy) return;
+  v27.busy = true;
+  btn.disabled = true;
+  try {
+    const target = !v27.active;
+    const res = await api("/api/game-mode", {
+      method: "POST",
+      body: JSON.stringify({ enabled: target }),
+    });
+    if (res && res.state) {
+      applyState(res.state);
+    } else {
+      await pollState();
+    }
+  } catch (e) {
+    console.warn("Game Mode toggle failed:", e);
+  } finally {
+    v27.busy = false;
+    btn.disabled = false;
+  }
+}
+
+function v27RenderRecovery(rec) {
+  const list = $("healthRecoveryList");
+  if (!list) return;
+  const events = (rec && Array.isArray(rec.recent_events)) ? rec.recent_events.slice(0, 3) : [];
+  list.innerHTML = "";
+  if (!events.length) {
+    const li = document.createElement("li");
+    li.className = "hint";
+    li.textContent = "No drops \u2014 all lights steady";
+    list.appendChild(li);
+    return;
+  }
+  for (const ev of events) {
+    const li = document.createElement("li");
+    li.className = ev.ok ? "ok" : "bad";
+    const when = v27ShortTime(ev.timestamp);
+    const look = ev.restored_look ? (" \u00b7 " + ev.restored_look) : "";
+    li.innerHTML =
+      '<span class="rec-dot"></span><span><span class="rec-main">' +
+      escHtml(v27ReasonLabel(ev.reason)) + "</span> (" +
+      escHtml(String(ev.devices_before)) + " \u2192 " + escHtml(String(ev.devices_after)) + " RGB" +
+      escHtml(look) + ")" + (when ? " \u00b7 " + escHtml(when) : "") + "</span>";
+    list.appendChild(li);
+  }
+}
+
+const _applyStateBaseV27 = applyState;
+applyState = function (state) {
+  _applyStateBaseV27(state);
+  v27PaintGameMode(state);
+};
+
+const _v26RenderHealthBase = v26RenderHealth;
+v26RenderHealth = function (h) {
+  _v26RenderHealthBase(h);
+  v27RenderRecovery(h && h.recovery);
+};
+
+function initV27() {
+  $("gameModeBtn")?.addEventListener("click", v27ToggleGameMode);
+  if (typeof lastState !== "undefined" && lastState) v27PaintGameMode(lastState);
+}
+
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initV27);
+else initV27();

@@ -12,7 +12,7 @@ from typing import Any, Deque, Dict, List, Optional
 
 import numpy as np
 
-from .ambient import SpatialAmbient, device_zone_palette
+from .ambient import SpatialAmbient, device_zone_palette, vivid_floor_frame
 from .openrgb_bridge import OpenRGBBridge
 from .telemetry import TelemetryReader
 from .themes import (
@@ -502,6 +502,7 @@ class LightingEngine:
         self.ambient_monitor: int = 0
         self.ambient_vibrancy: float = 1.5
         self.ambient_spatial: bool = True
+        self.ambient_vivid_floor: bool = False
 
         # Live runtime state
         self._preview_colors: List[str] = ["#FF2A85"] * 8
@@ -580,6 +581,7 @@ class LightingEngine:
                 "ambient_monitor": self.ambient_monitor,
                 "ambient_vibrancy": self.ambient_vibrancy,
                 "ambient_spatial": self.ambient_spatial,
+                "ambient_vivid_floor": self.ambient_vivid_floor,
                 "devices_enabled": self.bridge.get_enabled_map(),
             }
         try:
@@ -644,6 +646,8 @@ class LightingEngine:
                 self.ambient_vibrancy = max(1.0, min(2.5, float(payload["ambient_vibrancy"])))
             if "ambient_spatial" in payload:
                 self.ambient_spatial = bool(payload["ambient_spatial"])
+            if "ambient_vivid_floor" in payload:
+                self.ambient_vivid_floor = bool(payload["ambient_vivid_floor"])
 
         self.save_config()
         return self.get_state()
@@ -692,6 +696,7 @@ class LightingEngine:
                 "ambient_monitor": self.ambient_monitor,
                 "ambient_vibrancy": self.ambient_vibrancy,
                 "ambient_spatial": self.ambient_spatial,
+                "ambient_vivid_floor": self.ambient_vivid_floor,
                 "ambient_zones": dict(self._spatial_zones),
                 "styles": list(STYLES),
                 "preview_colors": list(self._preview_colors),
@@ -781,6 +786,8 @@ class LightingEngine:
 
     def _compute_ambient_frame(self, sct: Any) -> List[RGB]:
         if sct is None:
+            if self.ambient_vivid_floor:
+                return vivid_floor_frame()
             return self._compute_theme_frame(time.monotonic())
         try:
             mons = sct.monitors
@@ -893,7 +900,7 @@ class LightingEngine:
         """Return (preview frame, per-device palettes or None)."""
         if not self.ambient_spatial:
             return self._compute_ambient_frame(sct), None
-        res = self.spatial.capture(sct, self.ambient_monitor, self.ambient_vibrancy, self.ambient_smoothing)
+        res = self.spatial.capture(sct, self.ambient_monitor, self.ambient_vibrancy, self.ambient_smoothing, vivid_floor=self.ambient_vivid_floor)
         if res is None:
             return self._compute_ambient_frame(sct), None
         z = res["zones"]

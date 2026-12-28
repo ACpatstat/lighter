@@ -46,6 +46,10 @@ from .usb_watcher import UsbHotplugWatcher
 from . import favorite as favorite_mod
 from .favorite import FavoriteStore
 from .device_controls import DeviceControlStore
+from .game_mode import GAME_MODE_PRESET, GameModeStore
+from .recovery import AutoRecoveryWatcher
+
+APP_VERSION = "2.7.0"
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -61,6 +65,7 @@ app_profiles = AppProfileWatcher(STATE_DIR, apply_settings=engine.update_setting
 engine.frame_listeners.append(external_leds.push)
 device_controls = DeviceControlStore(STATE_DIR)
 bridge.device_controls = device_controls
+game_mode = GameModeStore(STATE_DIR)
 
 
 # ------------------------------------------------------------------ v2.2: quick presets + daily schedule
@@ -198,6 +203,55 @@ def _usb_hotplug_rescan(added: set) -> None:
 
 usb_watcher = UsbHotplugWatcher(on_rescan=_usb_hotplug_rescan)
 
+_rec_log = logging.getLogger("lighter.recovery")
+
+
+def _recovery_get_health() -> Dict[str, Any]:
+    st = bridge.status()
+    return {
+        "connected": bool(st.get("connected")),
+        "devices": bridge.list_devices(),
+    }
+
+
+def _recovery_reapply_look() -> str:
+    """Re-apply the active look (or Alan's Favorite Look if active look is missing/empty)."""
+    try:
+        st = engine.get_state()
+        mode = str(st.get("mode") or "")
+        if mode in ("theme", "ambient", "pc_status", "audio", "music"):
+            # Re-push current settings so the engine immediately renders and syncs
+            engine.update_settings({"mode": mode, "brightness": int(st.get("brightness", 100))})
+            return _preview_label(engine.get_state()) or mode
+    except Exception as exc:
+        _rec_log.warning("Active look re-apply failed, falling back to Favorite Look: %s", exc)
+    fav = _apply_favorite_look()
+    return str(fav.get("name") or favorite_mod.DEFAULT_FAVORITE_NAME)
+
+
+def _run_auto_recovery(reason: str) -> Dict[str, Any]:
+    connected = bridge.connect(auto_launch=True)
+    bridge.reapply_direct_mode()
+    time.sleep(0.25)
+    devices = bridge.list_devices()
+    enabled = [d for d in devices if d.get("enabled", True)]
+    direct = [d for d in enabled if d.get("direct_ready") and not d.get("error")]
+    is_conn = bool(bridge.status().get("connected"))
+    restored_look = _recovery_reapply_look()
+    return {
+        "ok": bool(connected and is_conn and len(devices) > 0 and len(direct) == len(enabled)),
+        "devices_after": len(devices),
+        "direct_count": len(direct),
+        "restored_look": restored_look,
+    }
+
+
+recovery_watcher = AutoRecoveryWatcher(
+    state_dir=STATE_DIR,
+    get_health=_recovery_get_health,
+    recover_fn=_run_auto_recovery,
+)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -220,9 +274,11 @@ async def lifespan(_app: FastAPI):
     app_profiles.start()
     scheduler.start()
     usb_watcher.start()
+    recovery_watcher.start()
     try:
         yield
     finally:
+        recovery_watcher.stop()
         usb_watcher.stop()
         scheduler.stop()
         app_profiles.stop()
@@ -300,7 +356,7 @@ def start_syswatch_watcher() -> None:
     _syswatch_thread.start()
 
 
-app = FastAPI(title="Lighter", version="2.6.0", lifespan=lifespan)
+app = FastAPI(title="Lighter", version=APP_VERSION, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -370,7 +426,7 @@ def health() -> Dict[str, Any]:
     return {
         "ok": True,
         "app": "Lighter",
-        "version": "2.6.0",
+        "version": APP_VERSION,
         "openrgb": bridge.status(),
         "syswatch_watcher": syswatch_status,
     }
@@ -412,7 +468,7 @@ def get_state() -> Dict[str, Any]:
     state["active_quick_preset_name"] = (
         str(quick_presets.QUICK_BY_ID[active_qp]["name"]) if active_qp else None
     )
-    state["version"] = "2.6.0"
+    state["version"] = APP_VERSION
     # v2.5: live color preview + favorite look
     try:
         state["preview"] = build_preview(state)
@@ -424,6 +480,8 @@ def get_state() -> Dict[str, Any]:
         state["favorite"] = favorite_info()
     except Exception:
         state["favorite"] = None
+    state["game_mode"] = game_mode.state_summary()
+    state["recovery"] = recovery_watcher.status(recent_limit=3)
     state["usb_watcher"] = usb_watcher.status()
     state["logging"] = logging_status()
     return state
@@ -496,6 +554,9 @@ def launch_openrgb() -> Dict[str, Any]:
 @app.post("/api/mode")
 def update_mode(body: ModeUpdate) -> Dict[str, Any]:
     payload = body.model_dump(exclude_none=True)
+    if game_mode.is_active():
+        game_mode.clear_active()
+        payload.setdefault("ambient_vivid_floor", False)
     return engine.update_settings(payload)
 
 
@@ -602,7 +663,6 @@ def delete_preset(name: str) -> Dict[str, Any]:
 
 
 # ------------------------------------------------------------------ v2.5: live color preview
-APP_VERSION = "2.6.0"
 
 
 def _preview_label(state: Dict[str, Any]) -> str:
@@ -620,6 +680,8 @@ def _preview_label(state: Dict[str, Any]) -> str:
         style = str(state.get("style") or "wave")
         return name + " \u00b7 " + style.replace("_", " ").title()
     if mode == "ambient":
+        if game_mode.is_active():
+            return "Game Mode \u00b7 Vivid Screen Sync"
         return "Screen Sync" + (" \u00b7 Spatial" if state.get("ambient_spatial", True) else "")
     if mode == "pc_status":
         tel = state.get("telemetry") or {}
@@ -1198,6 +1260,23 @@ def health_summary() -> Dict[str, Any]:
         ok, detail = False, "Could not check the USB watcher: %s" % exc
     checks.append({"id": "usb_watcher", "label": "USB Hot-Plug Watcher", "ok": bool(ok), "detail": detail})
 
+    # 6. Auto-Recovery Watcher (v2.7)
+    try:
+        rec = recovery_watcher.status(recent_limit=3)
+        ok = bool(rec.get("running"))
+        ev_n = int(rec.get("events_count", 0))
+        if ok:
+            detail = (
+                "Active - watching for sleep/wake and drops (%d %s logged)"
+                % (ev_n, "recovery" if ev_n == 1 else "recoveries")
+                if ev_n else "Active - no drops, all lights steady"
+            )
+        else:
+            detail = "Not running - sleep/wake auto-recovery is paused"
+    except Exception as exc:
+        ok, detail, rec = False, "Could not check auto-recovery: %s" % exc, {}
+    checks.append({"id": "recovery", "label": "Auto-Recovery Watcher", "ok": bool(ok), "detail": detail})
+
     healthy = all(c["ok"] for c in checks)
     return {
         "status": "healthy" if healthy else "attention",
@@ -1205,6 +1284,7 @@ def health_summary() -> Dict[str, Any]:
         "summary": ("Everything looks good - all lighting checks passed." if healthy
                     else "Some lighting checks need attention - see the list below."),
         "checks": checks,
+        "recovery": rec,
     }
 
 
@@ -1224,6 +1304,51 @@ def reconnect_openrgb() -> Dict[str, Any]:
         "direct_count": len(direct),
         "devices": devices,
     }
+
+
+# ------------------------------------------------------------------ v2.7: Auto-Recovery log & Game Mode
+@app.get("/api/recovery/log")
+def get_recovery_log() -> Dict[str, Any]:
+    return recovery_watcher.status(recent_limit=10)
+
+
+class GameModeUpdate(BaseModel):
+    enabled: bool
+
+
+def _set_game_mode(enabled: bool) -> Dict[str, Any]:
+    if enabled:
+        current = engine.get_state()
+        gm = game_mode.activate(current)
+        engine.update_settings(dict(GAME_MODE_PRESET))
+        return {"ok": True, **gm, "state": get_state()}
+    prev = game_mode.deactivate()
+    if prev:
+        restore_payload = dict(prev)
+        restore_payload.pop("theme", None)
+        restore_payload["ambient_vivid_floor"] = False
+        engine.update_settings(restore_payload)
+        restored = "previous_look"
+    else:
+        _apply_favorite_look()
+        restored = "favorite"
+    gm = game_mode.status()
+    return {"ok": True, **gm, "restored": restored, "state": get_state()}
+
+
+@app.get("/api/game-mode")
+def get_game_mode() -> Dict[str, Any]:
+    return game_mode.status()
+
+
+@app.post("/api/game-mode")
+def update_game_mode(body: GameModeUpdate) -> Dict[str, Any]:
+    return _set_game_mode(bool(body.enabled))
+
+
+@app.post("/api/game-mode/toggle")
+def toggle_game_mode() -> Dict[str, Any]:
+    return _set_game_mode(not game_mode.is_active())
 
 
 def run() -> None:

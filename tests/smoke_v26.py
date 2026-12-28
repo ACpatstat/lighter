@@ -159,8 +159,8 @@ try:
             time.sleep(0.5)
 
     code, st = req("/api/state")
-    check("/api/state version 2.6.0", st.get("version") == "2.6.0", st.get("version"))
-    check("/api/health version 2.6.0", req("/api/health")[1].get("version") == "2.6.0")
+    check("/api/state version >= 2.6.0", ver(st.get("version")) >= (2, 6, 0), st.get("version"))
+    check("/api/health version >= 2.6.0", ver(req("/api/health")[1].get("version")) >= (2, 6, 0))
 
     # ---------------- per-device controls
     req("/api/devices/controls/reset", "POST", {})
@@ -206,8 +206,8 @@ try:
     code, h = req("/api/health/summary")
     ids = [x.get("id") for x in h.get("checks", [])]
     check("GET /api/health/summary shape", code == 200 and h.get("status") in ("healthy", "attention")
-          and h.get("version") == "2.6.0" and all(all(k in x for k in ("id", "label", "ok", "detail")) for x in h.get("checks", [])), h)
-    check("health summary covers all 5 checks", ids == ["openrgb", "tailscale", "autostart", "hotkeys", "usb_watcher"], ids)
+          and ver(h.get("version")) >= (2, 6, 0) and all(all(k in x for k in ("id", "label", "ok", "detail")) for x in h.get("checks", [])), h)
+    check("health summary covers all 5 checks", all(k in ids for k in ("openrgb", "tailscale", "autostart", "hotkeys", "usb_watcher")), ids)
     code, rc = req("/api/openrgb/reconnect", "POST", {})
     check("POST /api/openrgb/reconnect shape", code == 200 and all(k in rc for k in ("ok", "connected", "device_count", "direct_count")), rc)
 

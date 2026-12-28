@@ -82,6 +82,43 @@ def _dominant(pixels: np.ndarray) -> np.ndarray:
     return (px * weights[:, None]).sum(axis=0) / wsum
 
 
+
+GAME_MODE_FLOOR_ZONES: Dict[str, RGB] = {
+    "left": (0, 210, 255),     # vivid electric cyan
+    "center": (95, 85, 255),   # vivid electric indigo
+    "right": (225, 35, 255),   # vivid magenta
+    "accent": (0, 240, 195),   # vivid aqua accent
+}
+
+
+def vivid_floor_frame() -> List[RGB]:
+    """Cohesive 8-LED bright vivid fallback frame for Game Mode when screen grab is unavailable."""
+    l, c, r = GAME_MODE_FLOOR_ZONES["left"], GAME_MODE_FLOOR_ZONES["center"], GAME_MODE_FLOOR_ZONES["right"]
+    return [
+        l,
+        lerp_rgb(l, c, 0.35),
+        lerp_rgb(l, c, 0.7),
+        c,
+        lerp_rgb(c, r, 0.35),
+        lerp_rgb(c, r, 0.7),
+        r,
+        GAME_MODE_FLOOR_ZONES["accent"],
+    ]
+
+
+def _apply_vivid_floor(rgb: RGB, floor: RGB) -> RGB:
+    """Keep dark/loading scenes rich, bright, and cohesive instead of dim or muddy."""
+    mx = max(rgb) / 255.0
+    mn = min(rgb) / 255.0
+    sat = (mx - mn) / max(mx, 1e-4)
+    if mx < 0.45:
+        t = max(0.0, min(1.0, (0.45 - mx) / 0.45))
+        return lerp_rgb(rgb, floor, 0.25 + 0.75 * t)
+    if sat < 0.16 and mx < 0.6:
+        return lerp_rgb(rgb, floor, 0.45)
+    return rgb
+
+
 class SpatialAmbient:
     """Captures a monitor and extracts smoothed Left / Center / Right / Accent colors."""
 
@@ -102,7 +139,7 @@ class SpatialAmbient:
         tau *= 0.6 + 1.2 * smoothing  # keep the user's smoothing slider meaningful
         return 1.0 - float(np.exp(-dt / max(0.05, tau)))
 
-    def capture(self, sct: Any, monitor_index: int, vibrancy: float, smoothing: float) -> Optional[Dict[str, Any]]:
+    def capture(self, sct: Any, monitor_index: int, vibrancy: float, smoothing: float, vivid_floor: bool = False) -> Optional[Dict[str, Any]]:
         if sct is None:
             return None
         try:
@@ -129,15 +166,22 @@ class SpatialAmbient:
         zones: Dict[str, RGB] = {}
         for name, part in zip(("left", "center", "right"), thirds):
             target = _vibrancy(_dominant(part), vibrancy)
+            if vivid_floor:
+                target = _apply_vivid_floor(target, GAME_MODE_FLOOR_ZONES[name])
             zones[name] = lerp_rgb(self._prev[name], target, alpha)
             self._prev[name] = zones[name]
         accent_target = _vibrancy(_dominant(small), min(2.5, vibrancy * 1.1))
+        if vivid_floor:
+            accent_target = _apply_vivid_floor(accent_target, GAME_MODE_FLOOR_ZONES["accent"])
         zones["accent"] = lerp_rgb(self._prev["accent"], accent_target, alpha)
         self._prev["accent"] = zones["accent"]
 
+        floor_strip = vivid_floor_frame()
         strips: List[RGB] = []
         for i, part in enumerate(np.array_split(small, 8, axis=1)):
             target = _vibrancy(_dominant(part), vibrancy)
+            if vivid_floor:
+                target = _apply_vivid_floor(target, floor_strip[i])
             blended = lerp_rgb(self._prev_strips[i], target, alpha)
             self._prev_strips[i] = blended
             strips.append(blended)

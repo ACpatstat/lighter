@@ -35,6 +35,12 @@
             </div>
             <p class="hint" id="healthSummary">Checking your lighting setup&hellip;</p>
             <ul class="health-checks" id="healthChecks"></ul>
+            <div class="health-recovery" id="healthRecoverySection">
+              <div class="hint health-actions-title">Recent Auto-Recovery</div>
+              <ul class="health-recovery-list" id="healthRecoveryList">
+                <li class="hint">No drops &mdash; all lights steady</li>
+              </ul>
+            </div>
             <div class="health-actions">
               <div class="hint health-actions-title">Quick fixes</div>
               <button class="btn btn-small btn-primary" id="healthResyncBtn">&#8635; Re-Sync All Lights</button>
@@ -80,9 +86,19 @@
           <h2>Live Color Preview</h2>
           <span class="hint" id="livePreviewLabel">Showing what your lights are doing right now</span>
         </div>
-        <div class="favorite-wrap">
-          <button class="btn btn-favorite" id="favoriteApplyBtn" title="Go back to your favorite look: Christmas Eve (crimson &amp; emerald wave)">&#9733; Back to Favorite Look</button>
-          <span class="hint favorite-sub" id="favoriteSublabel">Favorite: Christmas Eve</span>
+        <div class="hero-actions">
+          <div class="gamemode-wrap" id="gameModeWrap">
+            <button class="btn btn-gamemode" id="gameModeBtn" title="Switch to bright, vivid Game Mode screen sync — or click Back to Normal to restore your previous look">
+              <span class="gm-icon" id="gameModeIcon">&#127918;</span>
+              <span id="gameModeBtnText">Game Mode</span>
+              <span class="gm-pill hidden" id="gameModePill">LIVE</span>
+            </button>
+            <span class="hint favorite-sub" id="gameModeSublabel">Vivid Screen Sync</span>
+          </div>
+          <div class="favorite-wrap">
+            <button class="btn btn-favorite" id="favoriteApplyBtn" title="Go back to your favorite look: Christmas Eve (crimson &amp; emerald wave)">&#9733; Back to Favorite Look</button>
+            <span class="hint favorite-sub" id="favoriteSublabel">Favorite: Christmas Eve</span>
+          </div>
         </div>
       </div>
       <div class="live-preview-wrap" id="livePreviewWrap">

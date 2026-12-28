@@ -899,3 +899,37 @@ input[type="range"] {
 .health-action-result { margin-top: 8px; min-height: 1em; font-size: 0.8rem; }
 .health-action-result.ok { color: #4ade80; }
 .health-action-result.bad { color: #fbbf24; }
+
+/* --------------------------------------------------------------- v2.7: Game Mode & Recovery Log */
+.hero-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+.gamemode-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.btn-gamemode {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 9px 15px; border-radius: 12px; font-weight: 700; font-size: 0.9rem;
+  color: #fff; border: 1px solid rgba(56,189,248,0.45);
+  background: linear-gradient(135deg, rgba(14,165,233,0.28), rgba(168,85,247,0.34));
+  box-shadow: 0 4px 16px rgba(14,165,233,0.18);
+  transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease, background .15s ease;
+}
+.btn-gamemode:hover {
+  transform: translateY(-1px);
+  border-color: rgba(56,189,248,0.8);
+  box-shadow: 0 6px 22px rgba(168,85,247,0.32);
+}
+.btn-gamemode.active {
+  border-color: rgba(34,211,238,0.95);
+  background: linear-gradient(135deg, #0284c7, #7c3aed, #db2777);
+  box-shadow: 0 0 22px rgba(34,211,238,0.45), 0 4px 18px rgba(124,58,237,0.45);
+}
+.gm-pill {
+  font-size: 0.68rem; font-weight: 800; letter-spacing: 0.06em;
+  padding: 2px 7px; border-radius: 999px;
+  background: rgba(255,255,255,0.22); color: #fff;
+}
+.gm-pill.hidden { display: none; }
+.health-recovery { border-top: 1px solid var(--border); padding-top: 10px; margin-bottom: 10px; }
+.health-recovery-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.health-recovery-list li { display: flex; gap: 8px; align-items: flex-start; font-size: 0.78rem; color: var(--muted); }
+.health-recovery-list .rec-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex: 0 0 8px; background: #22c55e; }
+.health-recovery-list li.bad .rec-dot { background: #f59e0b; }
+.health-recovery-list .rec-main { color: var(--text); font-weight: 600; }
