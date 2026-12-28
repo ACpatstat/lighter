@@ -189,6 +189,11 @@ class AutoRecoveryWatcher:
                     self._consecutive_failures = 0
                     if direct_count > self._baseline_devices:
                         self._baseline_devices = direct_count
+                    elif reason == "device_drop" and 0 < direct_count < self._baseline_devices and direct_count == devices_before:
+                        # Missing device is physically offline (e.g. monitor standby/unplugged);
+                        # re-settle baseline to current healthy count so we don't loop every 25s.
+                        # Baseline automatically rises again when the device reconnects.
+                        self._baseline_devices = direct_count
                     if devices_after > 0:
                         self._ever_connected = True
                 else:
