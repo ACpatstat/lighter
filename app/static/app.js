@@ -960,18 +960,21 @@ function schedulePresetOptions(selected) {
   else if (!quickIds.has(sel) && lookNames.includes(sel)) sel = "preset:" + sel;
   else if (!sel.startsWith("theme:") && themes.some((t) => t.id === sel)) sel = "theme:" + sel;
   const opt = (v, t, chosen) => '<option value="' + escHtml(v) + '"' + (chosen ? " selected" : "") + ">" + escHtml(t) + "</option>";
+  const v30Custom = ((v22.schedule && v22.schedule.scenes) || []).filter((x) => x.custom);
   let html = '<optgroup label="Scenes">' +
     V29_SCENES.map((x) => opt(x.value, x.name, sel === x.value)).join("") +
+    v30Custom.map((x) => opt(x.value, x.name, sel === x.value)).join("") +
     opt("favorite", "Favorite Look", sel === "favorite") + "</optgroup>";
   html += '<optgroup label="Quick Presets">' +
     v22.quick.map((q) => opt(q.id, q.name, q.id === sel || ("quick:" + q.id) === sel)).join("") + "</optgroup>";
   let looks = lookNames.map((n) => opt("preset:" + n, n, sel === "preset:" + n)).join("");
   let themeOpts = themes.map((t) => opt(t.value, t.name, sel === t.value)).join("");
   let matched = quickIds.has(sel) || quickIds.has(sel.replace(/^quick:/, "")) || lookNames.some((n) => sel === "preset:" + n)
-    || sel === "favorite" || V29_SCENES.some((x) => x.value === sel) || themes.some((t) => t.value === sel);
+    || sel === "favorite" || V29_SCENES.some((x) => x.value === sel) || themes.some((t) => t.value === sel)
+    || v30Custom.some((x) => x.value === sel);
   if (sel && !matched) {
     const friendly = sel.replace(/^(preset:|saved:|theme:)/, "");
-    const missing = sel.startsWith("preset:") || sel.startsWith("saved:");
+    const missing = sel.startsWith("preset:") || sel.startsWith("saved:") || sel.startsWith("scene:custom:");
     looks += opt(sel, missing ? friendly + " (deleted look)" : friendly, true);
   }
   html += '<optgroup label="Your Saved Looks">' + (looks || '<option disabled>No saved looks yet</option>') + "</optgroup>";
@@ -1909,6 +1912,7 @@ async function loadScenes() {
       grid.appendChild(b);
     }
     renderSceneActive(res.active ?? null);
+    if (typeof v30DecorateCustomScenes === "function") v30DecorateCustomScenes();
   } catch (e) { console.error(e); }
 }
 
@@ -1959,3 +1963,306 @@ function bindV29() {
   setInterval(loadAwayMode, 5000);
 }
 bindV29();
+
+// ---------------------------------------------------------------- v3.0: Custom Scene Editor + Live Preview + Undo
+const v30 = {
+  open: false, editingId: null, swatches: [], effect: "wave", two: true,
+  debounce: null, heartbeat: null, busy: false, lastAnalysis: null, pending: null,
+};
+
+function v30SwatchButtons(containerId, which) {
+  const box = $(containerId);
+  if (!box) return;
+  box.innerHTML = "";
+  for (const sw of v30.swatches) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "se-swatch";
+    b.style.background = sw.hex;
+    b.title = sw.name;
+    b.setAttribute("aria-label", sw.name);
+    b.addEventListener("click", () => {
+      const inp = $(which === 1 ? "seColor1" : "seColor2");
+      if (inp) inp.value = sw.hex;
+      if (which === 2 && $("seTwoColors")) $("seTwoColors").checked = true;
+      v30QueuePreview();
+    });
+    box.appendChild(b);
+  }
+}
+
+function v30Draft() {
+  const two = $("seTwoColors") ? $("seTwoColors").checked : true;
+  return {
+    color1: ($("seColor1")?.value || "#FF1744").toUpperCase(),
+    color2: two ? ($("seColor2")?.value || "#00E676").toUpperCase() : null,
+    two_colors: two,
+    effect: v30.effect,
+    speed: parseFloat($("seSpeed")?.value || "0.4"),
+    brightness: parseInt($("seBrightness")?.value || "100", 10),
+  };
+}
+
+function v30RenderControls() {
+  document.querySelectorAll(".se-effect").forEach((b) => b.classList.toggle("active", b.dataset.effect === v30.effect));
+  const sr = $("seSpeedRow");
+  if (sr) sr.style.display = v30.effect === "wave" ? "" : "none";
+  const two = $("seTwoColors")?.checked;
+  if ($("seColor2")) $("seColor2").disabled = !two;
+  const sw2 = $("seSwatches2");
+  if (sw2) sw2.style.opacity = two ? "1" : "0.4";
+  if ($("seSpeedVal")) $("seSpeedVal").textContent = parseFloat($("seSpeed")?.value || "0.4").toFixed(2);
+  if ($("seBrightnessVal")) $("seBrightnessVal").textContent = ($("seBrightness")?.value || "100") + "%";
+}
+
+function v30ApplyStatus(res) {
+  if (!res) return;
+  const undo = $("seUndoBtn");
+  if (undo) undo.disabled = !res.can_undo;
+  const a = res.analysis;
+  if (a) {
+    v30.lastAnalysis = a;
+    const bn = $("seBrightened");
+    if (bn) bn.hidden = !a.brightened;
+    // Show the brightened colors in the pickers so what you see is what is saved.
+    if (a.brightened) {
+      if ($("seColor1") && a.color1) $("seColor1").value = a.color1.toLowerCase();
+      if ($("seColor2") && a.color2 && $("seTwoColors")?.checked) $("seColor2").value = a.color2.toLowerCase();
+    }
+    const w = $("seWarning");
+    const warns = (a.warnings || []).filter((x) => x.kind !== "brightness_floor");
+    if (w) {
+      w.hidden = warns.length === 0;
+      if ($("seWarningText")) $("seWarningText").textContent = warns.map((x) => x.message).join(" ");
+      const sb = $("seSuggestBtn");
+      if (sb) {
+        if (a.suggestion) {
+          sb.hidden = false;
+          sb.textContent = a.suggestion.label || "Try this instead";
+          sb.style.borderColor = a.suggestion.hex;
+          sb.dataset.hex = a.suggestion.hex;
+        } else {
+          sb.hidden = true;
+        }
+      }
+    }
+  }
+  if (res.draft) {
+    v30.effect = res.draft.effect === "steady" ? "steady" : "wave";
+    if ($("seSpeed") && document.activeElement !== $("seSpeed")) $("seSpeed").value = res.draft.speed;
+    if ($("seBrightness") && document.activeElement !== $("seBrightness")) $("seBrightness").value = res.draft.brightness;
+    v30RenderControls();
+  }
+}
+
+async function v30SendPreview() {
+  if (!v30.open) return;
+  try {
+    const res = await api("/api/editor/preview", { method: "POST", body: JSON.stringify(v30Draft()) });
+    v30ApplyStatus(res);
+    if (typeof pollState === "function") pollState();
+  } catch (e) { console.error("Preview failed", e); }
+}
+
+function v30QueuePreview() {
+  v30RenderControls();
+  clearTimeout(v30.debounce);
+  v30.debounce = setTimeout(v30SendPreview, 130); // debounced so OpenRGB is not flooded
+}
+
+function v30FillFromScene(sc) {
+  if (!sc) return;
+  if ($("seColor1")) $("seColor1").value = (sc.color1 || "#FF1744").toLowerCase();
+  if ($("seColor2")) $("seColor2").value = (sc.color2 || sc.color1 || "#00E676").toLowerCase();
+  if ($("seTwoColors")) $("seTwoColors").checked = (sc.color2 || sc.color1) !== sc.color1;
+  v30.effect = sc.effect === "steady" ? "steady" : "wave";
+  if ($("seSpeed")) $("seSpeed").value = sc.speed ?? 0.4;
+  if ($("seBrightness")) $("seBrightness").value = Math.max(60, sc.brightness ?? 100);
+  if ($("seName")) $("seName").value = sc.name || "";
+}
+
+async function openSceneEditor(scene) {
+  const panel = $("sceneEditor");
+  if (!panel) return;
+  try {
+    const begin = await api("/api/editor/begin", { method: "POST", body: "{}" });
+    v30.open = true;
+    v30.editingId = scene && scene.custom ? scene.custom_id : null;
+    panel.hidden = false;
+    if ($("sceneEditorTitle")) $("sceneEditorTitle").textContent = v30.editingId ? "Edit Custom Scene" : "Create a Custom Scene";
+    if ($("seSaveBtn")) $("seSaveBtn").innerHTML = v30.editingId ? "&#128190; Save Changes" : "&#128190; Save as Scene";
+    if (scene && scene.custom) {
+      v30FillFromScene(scene);
+    } else if (begin.draft) {
+      v30FillFromScene(Object.assign({}, begin.draft, { name: "" }));
+    }
+    v30RenderControls();
+    v30ApplyStatus(begin);
+    if (scene && scene.custom) await v30SendPreview();
+    clearInterval(v30.heartbeat);
+    v30.heartbeat = setInterval(async () => {
+      if (!v30.open) return;
+      try { await api("/api/editor/heartbeat", { method: "POST", body: "{}" }); } catch (e) { /* ignore */ }
+    }, 15000);
+    if ($("seStatus")) $("seStatus").textContent = "Live preview is on. Cancel puts your lights back exactly as they were.";
+    panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (e) { console.error("Open editor failed", e); }
+}
+
+function v30ClosePanel() {
+  v30.open = false;
+  clearInterval(v30.heartbeat);
+  clearTimeout(v30.debounce);
+  const panel = $("sceneEditor");
+  if (panel) panel.hidden = true;
+}
+
+async function v30Cancel() {
+  try {
+    await api("/api/editor/cancel", { method: "POST", body: "{}" });
+  } catch (e) { console.error(e); }
+  v30ClosePanel();
+  if (typeof pollState === "function") pollState();
+  loadScenes();
+}
+
+async function v30Undo() {
+  try {
+    const res = await api("/api/editor/undo", { method: "POST", body: "{}" });
+    if (res.draft) {
+      v30FillFromScene(Object.assign({}, res.draft, { name: $("seName")?.value || "" }));
+    }
+    v30ApplyStatus(res);
+    if (typeof pollState === "function") pollState();
+  } catch (e) { console.error(e); }
+}
+
+async function v30Save() {
+  const name = ($("seName")?.value || "").trim();
+  const out = $("seStatus");
+  if (!name) { if (out) out.textContent = "Please type a name for your scene."; $("seName")?.focus(); return; }
+  const d = v30Draft();
+  const body = { name, color1: d.color1, color2: d.two_colors ? d.color2 : d.color1, effect: d.effect, speed: d.speed, brightness: d.brightness };
+  try {
+    let res;
+    if (v30.editingId) {
+      res = await api("/api/scenes/custom/" + encodeURIComponent(v30.editingId), { method: "PUT", body: JSON.stringify(body) });
+    } else {
+      res = await api("/api/scenes/custom", { method: "POST", body: JSON.stringify(body) });
+    }
+    await api("/api/editor/commit", { method: "POST", body: "{}" });
+    v30ClosePanel();
+    const warn = (res.warnings || []).map((w) => w.message).join(" ");
+    loadScenes();
+    loadSchedule(false);
+    if (typeof pollState === "function") pollState();
+    if (warn) console.info("Scene saved with note:", warn);
+  } catch (e) {
+    if (out) out.textContent = (e && e.message) ? String(e.message) : "Could not save the scene.";
+  }
+}
+
+async function v30DeleteScene(sc) {
+  if (!confirm('Delete the custom scene "' + sc.name + '"? This cannot be undone.')) return;
+  try {
+    const res = await api("/api/scenes/custom/" + encodeURIComponent(sc.custom_id), { method: "DELETE" });
+    if (res.warnings && res.warnings.length) alert(res.warnings.join("\n"));
+    loadScenes();
+    loadSchedule(false);
+    refreshFavorite();
+  } catch (e) { console.error(e); }
+}
+
+async function v30RenameScene(sc) {
+  const name = prompt("New name for this scene:", sc.name);
+  if (name === null) return;
+  const clean = name.trim();
+  if (!clean || clean === sc.name) return;
+  try {
+    await api("/api/scenes/custom/" + encodeURIComponent(sc.custom_id), { method: "PUT", body: JSON.stringify({ name: clean }) });
+    loadScenes();
+    loadSchedule(false);
+    refreshFavorite();
+  } catch (e) { alert("Could not rename: " + (e && e.message ? e.message : e)); }
+}
+
+async function v30StarScene(sc) {
+  try {
+    await api("/api/favorite", { method: "POST", body: JSON.stringify({ preset: sc.favorite ? null : sc.value }) });
+    refreshFavorite();
+    loadScenes();
+  } catch (e) { console.error(e); }
+}
+
+function v30DecorateCustomScenes() {
+  // Called after loadScenes renders the grid: add Edit / Rename / Delete / Star to custom scene buttons.
+  for (const sc of v29.scenes) {
+    if (!sc.custom) continue;
+    const btn = document.querySelector('#sceneGrid .scene-btn[data-id="' + sc.id + '"]');
+    if (!btn || btn.parentElement.classList.contains("scene-custom-wrap")) continue;
+    const wrap = document.createElement("div");
+    wrap.className = "scene-custom-wrap";
+    btn.parentNode.insertBefore(wrap, btn);
+    wrap.appendChild(btn);
+    btn.classList.add("custom");
+    const tools = document.createElement("div");
+    tools.className = "scene-tools";
+    const mk = (label, title, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn btn-small scene-tool";
+      b.innerHTML = label;
+      b.title = title;
+      b.addEventListener("click", (ev) => { ev.stopPropagation(); fn(); });
+      return b;
+    };
+    tools.appendChild(mk(sc.favorite ? "&#9733;" : "&#9734;", sc.favorite ? "Your favorite. Click to go back to Christmas Eve." : "Make this your Favorite Look", () => v30StarScene(sc)));
+    tools.appendChild(mk("&#9998; Edit", "Edit colors, effect and brightness with live preview", () => openSceneEditor(sc)));
+    tools.appendChild(mk("Rename", "Rename this scene", () => v30RenameScene(sc)));
+    tools.appendChild(mk("&#128465;", "Delete this scene", () => v30DeleteScene(sc)));
+    wrap.appendChild(tools);
+  }
+}
+
+function bindV30() {
+  if (!$("sceneEditor")) return;
+  api("/api/scenes").then((res) => {
+    v30.swatches = res.swatches || [];
+    v30SwatchButtons("seSwatches1", 1);
+    v30SwatchButtons("seSwatches2", 2);
+    // A reload while editing: the server still holds the pre-edit snapshot; restore it now.
+    if (res.editor && res.editor.active) {
+      api("/api/editor/cancel", { method: "POST", body: "{}" }).then(() => { if (typeof pollState === "function") pollState(); }).catch(() => {});
+    }
+  }).catch(() => {});
+  $("sceneEditorOpenBtn")?.addEventListener("click", () => openSceneEditor(null));
+  ["seColor1", "seColor2"].forEach((id) => $(id)?.addEventListener("input", v30QueuePreview));
+  $("seTwoColors")?.addEventListener("change", v30QueuePreview);
+  $("seSpeed")?.addEventListener("input", v30QueuePreview);
+  $("seBrightness")?.addEventListener("input", v30QueuePreview);
+  document.querySelectorAll(".se-effect").forEach((b) => b.addEventListener("click", () => { v30.effect = b.dataset.effect; v30QueuePreview(); }));
+  $("seSuggestBtn")?.addEventListener("click", () => {
+    const hex = $("seSuggestBtn").dataset.hex;
+    if (!hex) return;
+    if ($("seTwoColors")) $("seTwoColors").checked = true;
+    if ($("seColor2")) $("seColor2").value = hex.toLowerCase();
+    v30QueuePreview();
+  });
+  $("seUndoBtn")?.addEventListener("click", v30Undo);
+  $("seCancelBtn")?.addEventListener("click", v30Cancel);
+  $("seSaveBtn")?.addEventListener("click", v30Save);
+  window.addEventListener("pagehide", () => {
+    if (v30.open && navigator.sendBeacon) {
+      try { navigator.sendBeacon("/api/editor/cancel", new Blob(["{}"], { type: "application/json" })); } catch (e) { /* ignore */ }
+    }
+  });
+  // If the server auto-cancelled (timeout), close the panel.
+  setInterval(async () => {
+    if (!v30.open) return;
+    try {
+      const st = await api("/api/editor");
+      if (!st.active) { v30ClosePanel(); loadScenes(); }
+    } catch (e) { /* ignore */ }
+  }, 10000);
+}
+bindV30();

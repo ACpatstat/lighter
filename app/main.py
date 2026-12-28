@@ -51,8 +51,11 @@ from .recovery import AutoRecoveryWatcher
 from .status_lighting import EVENTS as STATUS_EVENTS, StatusLightingManager
 from . import scenes as scenes_mod
 from .away_mode import AwayModeManager
+from . import custom_scenes as custom_mod
+from .custom_scenes import CustomSceneStore
+from .scene_editor import SceneEditor
 
-APP_VERSION = "2.9.0"
+APP_VERSION = "3.0.0"
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -71,6 +74,8 @@ bridge.device_controls = device_controls
 game_mode = GameModeStore(STATE_DIR)
 status_lighting = StatusLightingManager(STATE_DIR, engine)
 away_mode = AwayModeManager(STATE_DIR, engine, game_mode_active=lambda: game_mode.is_active())
+custom_scenes = CustomSceneStore(STATE_DIR)
+scene_editor = SceneEditor(engine, game_mode=game_mode)
 
 
 # ------------------------------------------------------------------ v2.2: quick presets + daily schedule
@@ -107,6 +112,10 @@ def _preset_display_name(target: str) -> str:
             return "Favorite"
     if sid is not None and (t.lower().startswith("scene:") or (sid in scenes_mod.SCENE_BY_ID and not _find_saved_look(t))):
         return str(scenes_mod.SCENE_BY_ID[sid]["name"])
+    cid = custom_mod.custom_id_from_ref(t)
+    if cid is not None:
+        cs = custom_scenes.get(cid)
+        return str(cs["name"]) if cs else "Deleted custom scene"
     saved = _saved_look_name(t)
     if saved is not None:
         return _find_saved_look(saved) or saved
@@ -139,6 +148,16 @@ def _clear_game_mode_for_manual_look() -> None:
         engine.update_settings({"ambient_vivid_floor": False})
 
 
+def _apply_custom_scene(cid: str) -> Dict[str, Any]:
+    cs = custom_scenes.get(cid)
+    if cs is None:
+        # Graceful: custom scene deleted after it was scheduled/starred. Leave the lights as they are.
+        logging.getLogger("lighter.scenes").info("Custom scene '%s' no longer exists; skipped", cid)
+        return {"ok": False, "skipped": True, "reason": "Custom scene not found: " + cid}
+    state = engine.update_settings(custom_mod.scene_settings(cs))
+    return {"ok": True, "applied": "custom:" + cid, "name": cs["name"], "state": state}
+
+
 def apply_schedule_target(target: str) -> Dict[str, Any]:
     # Apply a scene, the Favorite Look, a quick preset, a saved look ("preset:Name", "saved:Name" or bare name) or a theme.
     t = str(target or "").strip()
@@ -148,6 +167,9 @@ def apply_schedule_target(target: str) -> Dict[str, Any]:
         return apply_favorite()
     if sid is not None and (low.startswith("scene:") or (sid in scenes_mod.SCENE_BY_ID and not _find_saved_look(t))):
         return scenes_mod.apply(engine, sid)
+    cid = custom_mod.custom_id_from_ref(t)
+    if cid is not None:
+        return _apply_custom_scene(cid)
     if low.startswith("quick:"):
         return quick_presets.apply(engine, t[6:])
     saved = _saved_look_name(t)
@@ -176,6 +198,12 @@ def validate_schedule_target(target: str) -> str:
         return "favorite"
     if sid is not None and (low.startswith("scene:") or (sid in scenes_mod.SCENE_BY_ID and not _find_saved_look(t))):
         return "scene:" + sid
+    cid = custom_mod.custom_id_from_ref(t)
+    if cid is not None:
+        # A custom scene deleted after it was scheduled stays stored (shown as missing, skipped when due).
+        return "scene:custom:" + cid
+    if low.startswith("scene:custom"):
+        raise ValueError("Unknown custom scene: " + t)
     saved = _saved_look_name(t)
     if saved is not None:
         if not saved:
@@ -202,6 +230,8 @@ def schedule_options() -> Dict[str, Any]:
     quick = [{"id": p["id"], "value": p["id"], "name": p["name"]} for p in quick_presets.QUICK_PRESETS]
     looks = [{"name": p["name"], "value": "preset:" + p["name"]} for p in presets.list().get("presets", [])]
     scenes = [{"id": s["id"], "value": "scene:" + s["id"], "name": s["name"]} for s in scenes_mod.SCENES]
+    for cs in custom_scenes.list():
+        scenes.append({"id": "custom:" + cs["id"], "value": "scene:custom:" + cs["id"], "name": cs["name"], "custom": True})
     scenes.append({"id": "favorite", "value": "favorite", "name": "Favorite"})
     themes = [{"id": t.get("id"), "value": "theme:" + str(t.get("id")), "name": t.get("name")} for t in THEMES]
     return {"quick_presets": quick, "saved_looks": looks, "scenes": scenes, "themes": themes}
@@ -309,9 +339,11 @@ async def lifespan(_app: FastAPI):
     recovery_watcher.start()
     status_lighting.start()
     away_mode.start()
+    scene_editor.start()
     try:
         yield
     finally:
+        scene_editor.stop()
         away_mode.stop()
         status_lighting.stop()
         recovery_watcher.stop()
@@ -513,9 +545,13 @@ def get_state() -> Dict[str, Any]:
         state["favorite"] = None
     state["game_mode"] = game_mode.state_summary()
     try:
-        state["active_scene"] = scenes_mod.detect_active(state)
+        state["active_scene"] = _detect_active_scene(state)
     except Exception:
         state["active_scene"] = None
+    try:
+        state["scene_editor"] = {"active": scene_editor.is_active()}
+    except Exception:
+        state["scene_editor"] = None
     try:
         state["away_mode"] = away_mode.state_summary()
     except Exception:
@@ -766,10 +802,21 @@ def build_preview(state: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ------------------------------------------------------------------ v2.5: favorite look
+def _favorite_custom_scene() -> Optional[Dict[str, Any]]:
+    """Starred custom scene (favorite stored as 'scene:custom:<id>') if it still exists."""
+    starred = favorite.get()
+    cid = custom_mod.custom_id_from_ref(starred) if starred else None
+    return custom_scenes.get(cid) if cid else None
+
+
 def _favorite_saved_name() -> Optional[str]:
     """Starred saved look name if it still exists, else None (default favorite)."""
     starred = favorite.get()
     if not starred:
+        return None
+    if custom_mod.custom_id_from_ref(starred) is not None:
+        if _favorite_custom_scene() is None:
+            favorite.set(None)
         return None
     real = _find_saved_look(starred)
     if real is None:
@@ -780,6 +827,18 @@ def _favorite_saved_name() -> Optional[str]:
 
 
 def favorite_info() -> Dict[str, Any]:
+    cs = _favorite_custom_scene()
+    if cs is not None:
+        pub = custom_mod.CustomSceneStore.public(cs)
+        return {
+            "preset": "scene:custom:" + cs["id"],
+            "name": cs["name"],
+            "is_default": False,
+            "is_custom_scene": True,
+            "subtitle": pub["description"].replace("Your custom scene: ", "Custom scene \u00b7 ").capitalize(),
+            "swatches": pub["swatches"],
+            "default_name": favorite_mod.DEFAULT_FAVORITE_NAME,
+        }
     real = _favorite_saved_name()
     if real is not None:
         look = presets.get(real) or {}
@@ -817,6 +876,12 @@ def set_favorite(body: FavoriteUpdate) -> Dict[str, Any]:
     if not name or name.lower() == "default":
         favorite.set(None)
         return {"ok": True, **favorite_info()}
+    cid = custom_mod.custom_id_from_ref(name)
+    if cid is not None:
+        if custom_scenes.get(cid) is None:
+            raise HTTPException(status_code=404, detail="Custom scene not found: " + name)
+        favorite.set("scene:custom:" + cid)
+        return {"ok": True, **favorite_info()}
     saved = _saved_look_name(name)
     if saved is not None:
         name = saved
@@ -832,6 +897,10 @@ def set_favorite(body: FavoriteUpdate) -> Dict[str, Any]:
 
 @app.post("/api/favorite/apply")
 def apply_favorite() -> Dict[str, Any]:
+    cs = _favorite_custom_scene()
+    if cs is not None:
+        state = engine.update_settings(custom_mod.scene_settings(cs))
+        return {"ok": True, "applied": cs["name"], "source": "custom_scene", "favorite": favorite_info(), "state": state}
     real = _favorite_saved_name()
     if real is not None:
         look = presets.get(real)
@@ -1483,6 +1552,16 @@ class SceneApply(BaseModel):
 
 
 def _apply_scene(scene: str) -> Dict[str, Any]:
+    cid = custom_mod.custom_id_from_ref(scene)
+    if cid is not None:
+        if custom_scenes.get(cid) is None:
+            raise HTTPException(status_code=404, detail="Scene not found: " + str(scene))
+        _clear_game_mode_for_manual_look()
+        res = _apply_custom_scene(cid)
+        res["scene"] = "custom:" + cid
+        res["active"] = _detect_active_scene(engine.get_state())
+        res["state"] = get_state()
+        return res
     sid = scenes_mod.normalize_scene(scene)
     if sid is None:
         raise HTTPException(status_code=404, detail="Scene not found: " + str(scene))
@@ -1493,18 +1572,57 @@ def _apply_scene(scene: str) -> Dict[str, Any]:
     else:
         res = scenes_mod.apply(engine, sid)
         res["scene"] = sid
-    res["active"] = scenes_mod.detect_active(engine.get_state())
+    res["active"] = _detect_active_scene(engine.get_state())
     res["state"] = get_state()
     return res
 
 
-@app.get("/api/scenes")
-def get_scenes() -> Dict[str, Any]:
+def _detect_active_scene(state: Dict[str, Any]) -> Optional[str]:
+    sid = scenes_mod.detect_active(state)
+    if sid:
+        return sid
+    try:
+        if state.get("mode") != "theme" or not state.get("use_custom_colors"):
+            return None
+        colors = [str(c).strip().upper() for c in (state.get("custom_colors") or [])][:2]
+        for cs in custom_scenes.list():
+            st = custom_mod.scene_settings(cs)
+            if int(state.get("brightness", -1)) != int(st["brightness"]):
+                continue
+            if colors == [st["color1"].upper(), st["color2"].upper()] and state.get("style") == st["style"]:
+                if st["style"] == "static" or abs(float(state.get("speed", 0)) - float(st["speed"])) <= 0.011:
+                    return "custom:" + cs["id"]
+    except Exception:
+        return None
+    return None
+
+
+def _scenes_payload() -> Dict[str, Any]:
     try:
         fav = favorite_info()
     except Exception:
         fav = None
-    return scenes_mod.public_list(engine.get_state(), fav)
+    st = engine.get_state()
+    data = scenes_mod.public_list(st, fav)
+    active = _detect_active_scene(st)
+    customs = [custom_mod.CustomSceneStore.public(cs, active == "custom:" + cs["id"]) for cs in custom_scenes.list()]
+    fav_ref = (fav or {}).get("preset")
+    for c in customs:
+        c["favorite"] = fav_ref == c["value"]
+    # custom scenes sit before the Favorite button
+    built = data["scenes"]
+    data["scenes"] = built[:-1] + customs + built[-1:] if built and built[-1]["id"] == "favorite" else built + customs
+    data["custom_scenes"] = customs
+    data["active"] = active
+    data["swatches"] = list(custom_mod.SWATCHES)
+    data["min_brightness"] = custom_mod.MIN_BRIGHTNESS
+    data["editor"] = scene_editor.status()
+    return data
+
+
+@app.get("/api/scenes")
+def get_scenes() -> Dict[str, Any]:
+    return _scenes_payload()
 
 
 @app.post("/api/scenes/apply")
@@ -1534,3 +1652,165 @@ def update_away_mode(body: AwayModeUpdate) -> Dict[str, Any]:
         return away_mode.update(body.model_dump(exclude_none=True))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+# ------------------------------------------------------------------ v3.0: custom scenes + scene editor
+scheduler.paused = scene_editor.is_active
+app_profiles.paused = scene_editor.is_active
+away_mode.editor_active = scene_editor.is_active
+
+
+class CustomSceneBody(BaseModel):
+    name: Optional[str] = None
+    color1: Optional[str] = None
+    color2: Optional[str] = None
+    effect: Optional[str] = None
+    speed: Optional[float] = None
+    brightness: Optional[float] = None
+
+
+class SceneCheckBody(BaseModel):
+    color1: Optional[str] = None
+    color2: Optional[str] = None
+    brightness: Optional[float] = None
+
+
+class EditorPreviewBody(BaseModel):
+    color1: Optional[str] = None
+    color2: Optional[str] = None
+    two_colors: Optional[bool] = None
+    effect: Optional[str] = None
+    speed: Optional[float] = None
+    brightness: Optional[float] = None
+    heartbeat: Optional[bool] = None
+
+
+def _schedule_rows_using(cid: str) -> List[Dict[str, Any]]:
+    ref = "scene:custom:" + cid
+    try:
+        return [r for r in scheduler.status().get("rules", []) if str(r.get("preset", "")).lower() == ref]
+    except Exception:
+        return []
+
+
+@app.post("/api/scenes/check")
+def check_scene_colors(body: SceneCheckBody) -> Dict[str, Any]:
+    try:
+        return custom_mod.analyze(body.color1 or "#FF1744", body.color2, body.brightness)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/scenes/custom")
+def list_custom_scenes() -> Dict[str, Any]:
+    return {"custom_scenes": [custom_mod.CustomSceneStore.public(cs) for cs in custom_scenes.list()],
+            "swatches": list(custom_mod.SWATCHES), "min_brightness": custom_mod.MIN_BRIGHTNESS}
+
+
+@app.post("/api/scenes/custom")
+def create_custom_scene(body: CustomSceneBody) -> Dict[str, Any]:
+    try:
+        scene, info = custom_scenes.create(body.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "scene": custom_mod.CustomSceneStore.public(scene), "analysis": info,
+            "warnings": info["warnings"], "scenes": _scenes_payload()["scenes"]}
+
+
+@app.put("/api/scenes/custom/{scene_id}")
+def update_custom_scene(scene_id: str, body: CustomSceneBody) -> Dict[str, Any]:
+    cid = custom_mod.custom_id_from_ref(scene_id) or scene_id.lower()
+    try:
+        scene, info = custom_scenes.update(cid, body.model_dump(exclude_none=True))
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Custom scene not found: " + scene_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "scene": custom_mod.CustomSceneStore.public(scene), "analysis": info,
+            "warnings": info["warnings"], "scenes": _scenes_payload()["scenes"]}
+
+
+@app.delete("/api/scenes/custom/{scene_id}")
+def delete_custom_scene(scene_id: str) -> Dict[str, Any]:
+    cid = custom_mod.custom_id_from_ref(scene_id) or scene_id.lower()
+    used = _schedule_rows_using(cid)
+    was_favorite = (favorite.get() or "").lower() == "scene:custom:" + cid
+    gone = custom_scenes.delete(cid)
+    if gone is None:
+        raise HTTPException(status_code=404, detail="Custom scene not found: " + scene_id)
+    warnings: List[str] = []
+    fallback_rows: List[str] = []
+    if used:
+        rules = []
+        for r in scheduler.status().get("rules", []):
+            item = {k: r[k] for k in ("id", "time", "preset", "label", "enabled") if k in r}
+            if str(item.get("preset", "")).lower() == "scene:custom:" + cid:
+                item["preset"] = "favorite"
+                item["label"] = ""
+                fallback_rows.append(str(r.get("time")))
+            rules.append(item)
+        try:
+            scheduler.update({"rules": rules})
+            warnings.append("Your schedule used \u201c" + gone["name"] + "\u201d at " + ", ".join(fallback_rows)
+                            + ". Those times now use your Favorite Look instead.")
+        except Exception as exc:
+            warnings.append("Schedule fallback failed: " + str(exc))
+    fav_cleared = False
+    if was_favorite:
+        favorite.set(None)
+        fav_cleared = True
+        warnings.append("\u201c" + gone["name"] + "\u201d was your Favorite Look, so Favorite is back to Christmas Eve.")
+    return {"ok": True, "deleted": "custom:" + cid, "name": gone["name"], "warnings": warnings,
+            "schedule_fallback_rows": fallback_rows, "favorite_reset": fav_cleared,
+            "scenes": _scenes_payload()["scenes"]}
+
+
+@app.get("/api/editor")
+def editor_status() -> Dict[str, Any]:
+    return scene_editor.status()
+
+
+@app.post("/api/editor/begin")
+async def editor_begin(request: Request) -> Dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    return scene_editor.begin(body if isinstance(body, dict) else {})
+
+
+@app.post("/api/editor/preview")
+async def editor_preview(request: Request) -> Dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    try:
+        return scene_editor.preview(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/editor/heartbeat")
+def editor_heartbeat() -> Dict[str, Any]:
+    return scene_editor.heartbeat()
+
+
+@app.post("/api/editor/undo")
+def editor_undo() -> Dict[str, Any]:
+    return scene_editor.undo()
+
+
+@app.post("/api/editor/cancel")
+def editor_cancel() -> Dict[str, Any]:
+    res = scene_editor.cancel("cancel")
+    res["state"] = get_state()
+    return res
+
+
+@app.post("/api/editor/commit")
+def editor_commit() -> Dict[str, Any]:
+    res = scene_editor.commit()
+    res["state"] = get_state()
+    return res

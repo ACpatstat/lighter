@@ -853,6 +853,58 @@ class LightingEngine:
         eff_b = int(round(brightness + (glow - brightness) * eased))
         return out, out_dev, eff_b
 
+    # ---------------------------------------------------------- v3.0 scene editor preview
+    LOOK_KEYS = (
+        "mode", "theme_id", "style", "custom_colors", "use_custom_colors", "brightness", "speed",
+        "ambient_smoothing", "ambient_saturation", "audio_device", "audio_sensitivity", "audio_band_split",
+        "ambient_monitor", "ambient_vibrancy", "ambient_spatial", "ambient_vivid_floor",
+    )
+
+    def snapshot_look(self) -> Dict[str, Any]:
+        """Copy of every look setting (used by the scene editor to restore exactly)."""
+        with self._lock:
+            snap: Dict[str, Any] = {}
+            for k in self.LOOK_KEYS:
+                v = getattr(self, k)
+                snap[k] = list(v) if isinstance(v, list) else v
+            return snap
+
+    def apply_look_transient(self, payload: Dict[str, Any]) -> None:
+        """Apply look settings in memory only (never writes config.json)."""
+        with self._lock:
+            if "mode" in payload and payload["mode"] in ("theme", "ambient", "pc_status", "audio"):
+                self.mode = payload["mode"]
+                if self.mode == "audio":
+                    self.audio.start()
+                else:
+                    self.audio.stop()
+            if "theme_id" in payload and payload["theme_id"] in THEMES_BY_ID:
+                self.theme_id = payload["theme_id"]
+            if "style" in payload and payload["style"] in STYLES:
+                self.style = payload["style"]
+            if "custom_colors" in payload and isinstance(payload["custom_colors"], list) and len(payload["custom_colors"]) >= 2:
+                self.custom_colors = [str(c) for c in payload["custom_colors"][:2]]
+            if "color1" in payload or "color2" in payload:
+                c1 = str(payload.get("color1", self.custom_colors[0]))
+                c2 = str(payload.get("color2", self.custom_colors[1]))
+                self.custom_colors = [c1, c2]
+            if "use_custom_colors" in payload:
+                self.use_custom_colors = bool(payload["use_custom_colors"])
+            if "brightness" in payload:
+                self.brightness = max(0, min(100, int(payload["brightness"])))
+            if "speed" in payload:
+                self.speed = max(0.1, min(3.0, float(payload["speed"])))
+            for k in ("ambient_smoothing", "ambient_saturation", "audio_sensitivity", "ambient_vibrancy"):
+                if k in payload:
+                    setattr(self, k, payload[k])
+            if "audio_device" in payload:
+                self.audio_device = payload["audio_device"]
+            for k in ("audio_band_split", "ambient_spatial", "ambient_vivid_floor"):
+                if k in payload:
+                    setattr(self, k, bool(payload[k]))
+            if "ambient_monitor" in payload:
+                self.ambient_monitor = int(payload["ambient_monitor"])
+
     def get_alerts(self) -> List[Dict[str, Any]]:
         with self._lock:
             return list(self._alert_log)

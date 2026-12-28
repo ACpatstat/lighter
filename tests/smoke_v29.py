@@ -291,7 +291,7 @@ try:
             time.sleep(0.5)
 
     code, st = req("/api/state")
-    check("/api/state version 2.9.0", code == 200 and st.get("version") == "2.9.0", st.get("version"))
+    check("/api/state version >= 2.9.0", code == 200 and tuple(map(int, str(st.get("version")).split("."))) >= (2, 9, 0), st.get("version"))
     check("/api/state includes away_mode + schedule summary",
           isinstance(st.get("away_mode"), dict) and isinstance(st.get("schedule"), dict) and "summary" in st["schedule"],
           (st.get("away_mode"), st.get("schedule")))

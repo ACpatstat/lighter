@@ -67,6 +67,7 @@ class DailyScheduler:
     ) -> None:
         self.path = Path(state_dir) / "schedule.json"
         self.apply_target = apply_target
+        self.paused = None  # v3.0: optional callable; paused while the scene editor is open
         self.preset_name = preset_name or (lambda p: p)
         self.interval = float(interval)
         # v2.4: optional validator (normalizes + rejects unknown targets) and option lists for the UI.
@@ -287,6 +288,13 @@ class DailyScheduler:
     def check(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
         # Fire any due rule once. Returns the list of triggered entries.
         now = now or datetime.now()
+        due: List[Dict[str, Any]] = []
+        if self.paused is not None:
+            try:
+                if self.paused():
+                    return []
+            except Exception:
+                pass
         due: List[Dict[str, Any]] = []
         with self._lock:
             if not self.enabled:

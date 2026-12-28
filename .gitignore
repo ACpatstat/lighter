@@ -3,9 +3,24 @@ __pycache__/
 *.py[cod]
 *$py.class
 vendor/
+
+# Runtime logs (never track: a pull must never delete them)
 *.log
+*.log.*
+lighter.log*
+
 lighter.zip
 config.json
 .DS_Store
 Thumbs.db
+
+# Runtime / user state (presets, favorites, schedule, away mode, status lighting,
+# recovery log, device controls, game mode, custom scenes, ...)
+state/
 state
+.runtime-backup-*/
+
+# Caches
+.cache/
+.pytest_cache/
+*.tmp

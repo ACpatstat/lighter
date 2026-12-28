@@ -84,6 +84,7 @@ class AwayModeManager:
         engine: Any,
         game_mode_active: Optional[Callable[[], bool]] = None,
         idle_reader: Optional[Callable[[], Optional[float]]] = None,
+        editor_active: Optional[Callable[[], bool]] = None,
         supported: Optional[bool] = None,
         poll_interval: float = POLL_INTERVAL_S,
     ) -> None:
@@ -91,6 +92,7 @@ class AwayModeManager:
         self.engine = engine
         self.game_mode_active = game_mode_active or (lambda: False)
         self.idle_reader = idle_reader or read_idle_seconds
+        self.editor_active = editor_active or (lambda: False)
         self.supported = is_supported() if supported is None else bool(supported)
         self.poll_interval = float(poll_interval)
         self._lock = threading.RLock()
@@ -101,6 +103,7 @@ class AwayModeManager:
         self.active = False
         self.idle_seconds: Optional[float] = None
         self.paused_for_game_mode = False
+        self.paused_for_editor = False
         self._load()
 
     # ------------------------------------------------------------- persistence
@@ -158,7 +161,13 @@ class AwayModeManager:
             except Exception:
                 gm = False
             self.paused_for_game_mode = bool(self.enabled and gm)
-            if not self.enabled or not self.supported or idle is None or gm:
+            ed = False
+            try:
+                ed = bool(self.editor_active())
+            except Exception:
+                ed = False
+            self.paused_for_editor = bool(self.enabled and ed)
+            if not self.enabled or not self.supported or idle is None or gm or ed:
                 self._leave()
                 return self.status()
             threshold = self.idle_minutes * 60.0
@@ -209,6 +218,8 @@ class AwayModeManager:
             return "Not available on this computer"
         if self.paused_for_game_mode:
             return "Paused while Game Mode is on"
+        if getattr(self, "paused_for_editor", False):
+            return "Paused while the Scene Editor is open"
         if self.active:
             return "Away \u2014 will restore on input"
         mins = self.idle_minutes

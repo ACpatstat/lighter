@@ -140,6 +140,13 @@ class AppProfileWatcher:
 
     def check_once(self, exe: Optional[str]) -> Optional[Dict[str, Any]]:
         """Apply a rule if enabled and the foreground exe changed to a matching rule."""
+        pause = getattr(self, "paused", None)
+        if pause is not None:
+            try:
+                if pause():
+                    return None
+            except Exception:
+                pass
         with self._lock:
             self.current_exe = exe
             if not self.enabled or not exe:

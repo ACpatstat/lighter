@@ -134,9 +134,66 @@
         <div class="saved-looks-head scenes-head">
           <h3>Scenes</h3>
           <span class="hint" id="scenesActiveText">Bright, cohesive one-tap scenes for any time of day</span>
+          <button class="btn btn-small btn-primary" id="sceneEditorOpenBtn" title="Make your own bright scene">&#127912; Create Custom Scene</button>
         </div>
         <div class="scene-grid" id="sceneGrid">
           <div class="empty-state">Loading scenes&hellip;</div>
+        </div>
+      </div>
+
+      <!-- v3.0 Custom Scene Editor -->
+      <div class="scene-editor" id="sceneEditor" hidden>
+        <div class="saved-looks-head">
+          <h3 id="sceneEditorTitle">Create a Custom Scene</h3>
+          <span class="hint">Pick colors, an effect and brightness. Your lights and the preview bar change live. Nothing is kept until you click Save as Scene.</span>
+        </div>
+        <div class="se-grid">
+          <div class="se-colors">
+            <div class="se-row">
+              <label for="seColor1">Color 1</label>
+              <input type="color" id="seColor1" value="#FF1744" aria-label="First color" />
+              <div class="se-swatches" id="seSwatches1" aria-label="Bright color swatches for color 1"></div>
+            </div>
+            <div class="se-row">
+              <label class="se-check"><input type="checkbox" id="seTwoColors" checked /> Use a second color</label>
+              <input type="color" id="seColor2" value="#00E676" aria-label="Second color" />
+              <div class="se-swatches" id="seSwatches2" aria-label="Bright color swatches for color 2"></div>
+            </div>
+            <div class="se-note" id="seBrightened" hidden>&#10024; Brightened to stay vivid</div>
+            <div class="se-warning" id="seWarning" hidden aria-live="polite">
+              <span id="seWarningText"></span>
+              <button type="button" class="btn btn-small se-suggest" id="seSuggestBtn" hidden></button>
+            </div>
+          </div>
+          <div class="se-controls">
+            <div class="se-row">
+              <span class="se-label">Effect</span>
+              <div class="se-effects" role="group" aria-label="Effect">
+                <button type="button" class="btn btn-small se-effect" data-effect="steady" id="seEffectSteady">Steady</button>
+                <button type="button" class="btn btn-small se-effect active" data-effect="wave" id="seEffectWave">Smooth Wave</button>
+              </div>
+            </div>
+            <div class="se-row" id="seSpeedRow">
+              <label for="seSpeed">Wave speed</label>
+              <input type="range" id="seSpeed" min="0.1" max="2" step="0.05" value="0.4" />
+              <span class="mono-tag" id="seSpeedVal">0.40</span>
+            </div>
+            <div class="se-row">
+              <label for="seBrightness">Brightness</label>
+              <input type="range" id="seBrightness" min="60" max="100" step="1" value="100" />
+              <span class="mono-tag" id="seBrightnessVal">100%</span>
+            </div>
+            <div class="se-row">
+              <label for="seName">Scene name</label>
+              <input type="text" id="seName" maxlength="40" placeholder="e.g. Game Night" aria-label="Scene name" />
+            </div>
+          </div>
+        </div>
+        <div class="se-actions">
+          <button type="button" class="btn btn-primary" id="seSaveBtn">&#128190; Save as Scene</button>
+          <button type="button" class="btn" id="seUndoBtn" disabled>&#8630; Undo last change</button>
+          <button type="button" class="btn" id="seCancelBtn">&#10005; Cancel</button>
+          <span class="hint" id="seStatus" aria-live="polite"></span>
         </div>
       </div>
 
