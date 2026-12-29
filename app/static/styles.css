@@ -1008,3 +1008,17 @@ input[type="range"] {
 .scene-custom-wrap .scene-btn { flex: 1; width: 100%; }
 .scene-tools { display: flex; gap: 4px; justify-content: center; flex-wrap: wrap; }
 .scene-tool { padding: 2px 8px; font-size: 0.78rem; }
+
+/* v3.1 Duplicate Scenes + Missing Device Helper */
+#missingDevices[hidden], #healthMissingSection[hidden], #missingCheckResult[hidden] { display: none !important; }
+.missing-devices { margin-top: 12px; }
+.missing-device-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 10px; }
+.missing-device-card { padding: 14px; border: 1px solid #FFB300; border-radius: 12px; background: rgba(255,179,0,0.07); }
+.missing-device-card p { margin: 5px 0; }
+.missing-device-card ol { margin: 8px 0 10px; padding-left: 22px; line-height: 1.5; }
+.missing-device-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.missing-badge { color: #241800; background: #FFB300; border-radius: 999px; padding: 2px 9px; font-size: .75rem; font-weight: 700; }
+.missing-last-seen { font-weight: 600; }
+.missing-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.preset-chip .scene-duplicate { flex: none; }
+.missing-check-result { margin: 10px 0 0; }

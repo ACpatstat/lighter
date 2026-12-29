@@ -153,7 +153,7 @@ try:
             time.sleep(0.5)
 
     code, st = req("/api/state")
-    check("/api/state version 3.0.0", code == 200 and st.get("version") == "3.0.0", st.get("version"))
+    check("/api/state version >= 3.0.0", code == 200 and tuple(map(int, str(st.get("version")).split("."))) >= (3, 0, 0), st.get("version"))
     req("/api/mode", "POST", FAV)
     sched0 = req("/api/schedule")[1]
     orig_rules = [{k: r[k] for k in ("id", "time", "preset", "label", "enabled") if k in r} for r in sched0["rules"]]

@@ -550,6 +550,7 @@ async function loadPresets() {
           await refreshFavorite();
         } catch (e) { console.error("Star favorite failed", e); }
       });
+      chip.insertBefore(v31DuplicateButton("preset:" + p.name, p.name), chip.querySelector(".preset-del"));
       chip.querySelector(".preset-del").addEventListener("click", async (ev) => {
         ev.stopPropagation();
         if (!window.confirm('Delete the saved look "' + p.name + '"?')) return;
@@ -937,6 +938,7 @@ async function loadQuickPresets() {
       });
       grid.appendChild(b);
     }
+    v31DecorateQuickPresets();
     renderQuickActive(res.active ?? null);
   } catch (e) { console.error(e); }
 }
@@ -1776,11 +1778,14 @@ function v27RenderRecovery(rec) {
   }
 }
 
-const _applyStateBaseV27 = applyState;
-applyState = function (state) {
-  _applyStateBaseV27(state);
-  v27PaintGameMode(state);
+const _renderStateV27 = renderState;
+renderState = function (state) {
+  _renderStateV27(state);
+  try { v27PaintGameMode(state); } catch (e) { console.error(e); }
 };
+function applyState(state) {
+  return renderState(state);
+}
 
 const _v26RenderHealthBase = v26RenderHealth;
 v26RenderHealth = function (h) {
@@ -2195,6 +2200,7 @@ async function v30StarScene(sc) {
 }
 
 function v30DecorateCustomScenes() {
+  v31DecorateBuiltinScenes();
   // Called after loadScenes renders the grid: add Edit / Rename / Delete / Star to custom scene buttons.
   for (const sc of v29.scenes) {
     if (!sc.custom) continue;
@@ -2218,6 +2224,7 @@ function v30DecorateCustomScenes() {
     };
     tools.appendChild(mk(sc.favorite ? "&#9733;" : "&#9734;", sc.favorite ? "Your favorite. Click to go back to Christmas Eve." : "Make this your Favorite Look", () => v30StarScene(sc)));
     tools.appendChild(mk("&#9998; Edit", "Edit colors, effect and brightness with live preview", () => openSceneEditor(sc)));
+    tools.appendChild(v31DuplicateButton(sc.id, sc.name));
     tools.appendChild(mk("Rename", "Rename this scene", () => v30RenameScene(sc)));
     tools.appendChild(mk("&#128465;", "Delete this scene", () => v30DeleteScene(sc)));
     wrap.appendChild(tools);
@@ -2266,3 +2273,246 @@ function bindV30() {
   }, 10000);
 }
 bindV30();
+
+
+// ---------------------------------------------------------------- v3.1: Duplicate Scenes + Missing Device Helper
+let v31Duplicating = false;
+
+async function v31Duplicate(ref) {
+  if (v31Duplicating) return;
+  v31Duplicating = true;
+  try {
+    if (v30.open && v30.debounce) {
+      clearTimeout(v30.debounce);
+      v30.debounce = null;
+    }
+    const res = await api("/api/scenes/" + encodeURIComponent(ref) + "/duplicate", { method: "POST" });
+    await loadScenes();
+    try { loadSchedule(false); } catch (e) { /* schedule panel may be unavailable */ }
+    await openSceneEditor(res.scene);
+    if ($("seStatus") && v30.open) {
+      $("seStatus").textContent = 'Created "' + res.scene.name + '". Live preview is on. Cancel restores your previous lights and keeps this copy saved.';
+    }
+  } catch (e) {
+    alert("Could not duplicate this scene. If you already have 40 custom scenes, delete one and try again. (" + (e && e.message ? e.message : e) + ")");
+  } finally {
+    v31Duplicating = false;
+  }
+}
+
+function v31DuplicateButton(ref, name) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "btn btn-small scene-tool scene-duplicate";
+  b.textContent = "Duplicate";
+  b.title = 'Make an editable copy of "' + name + '"';
+  b.setAttribute("aria-label", "Duplicate " + name);
+  b.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); v31Duplicate(ref); });
+  return b;
+}
+
+function v31DecorateBuiltinScenes() {
+  for (const sc of v29.scenes) {
+    if (sc.custom) continue;
+    const btn = Array.from(document.querySelectorAll("#sceneGrid .scene-btn")).find((b) => b.dataset.id === sc.id);
+    if (!btn || btn.parentElement.classList.contains("scene-custom-wrap")) continue;
+    const wrap = document.createElement("div");
+    wrap.className = "scene-custom-wrap";
+    btn.parentNode.insertBefore(wrap, btn);
+    wrap.appendChild(btn);
+    const tools = document.createElement("div");
+    tools.className = "scene-tools";
+    tools.appendChild(v31DuplicateButton(sc.id, sc.name));
+    wrap.appendChild(tools);
+  }
+}
+
+function v31DecorateQuickPresets() {
+  document.querySelectorAll("#quickGrid > .quick-btn").forEach((btn) => {
+    const q = (v22.quick || []).find((x) => x.id === btn.dataset.id);
+    if (!q) return;
+    const wrap = document.createElement("div");
+    wrap.className = "scene-custom-wrap";
+    btn.parentNode.insertBefore(wrap, btn);
+    wrap.appendChild(btn);
+    btn.style.width = "100%";
+    btn.style.flex = "1";
+    const tools = document.createElement("div");
+    tools.className = "scene-tools";
+    tools.appendChild(v31DuplicateButton("quick:" + q.id, q.name));
+    wrap.appendChild(tools);
+  });
+}
+
+const v31 = { busy: false, signature: "", data: null, sequence: 0, timer: null };
+
+function v31LastSeen(value) {
+  if (!value) return "Last seen: time unknown";
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return "Last seen: time unknown";
+  const secs = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+  let rel = "just now";
+  if (secs >= 86400) { const n = Math.floor(secs / 86400); rel = n + (n === 1 ? " day ago" : " days ago"); }
+  else if (secs >= 3600) { const n = Math.floor(secs / 3600); rel = n + (n === 1 ? " hour ago" : " hours ago"); }
+  else if (secs >= 60) { const n = Math.floor(secs / 60); rel = n + (n === 1 ? " minute ago" : " minutes ago"); }
+  const local = d.toLocaleString("en-US", {
+    timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit"
+  });
+  return "Last seen " + rel + " (" + local + " CT)";
+}
+
+function v31Message(text) {
+  const el = $("missingCheckResult");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+function v31RenderMissing(data, force) {
+  const box = $("missingDevices");
+  const list = $("missingDeviceList");
+  if (!box || !list || !data) return;
+  v31.data = data;
+  const missing = data.missing || [];
+  box.hidden = missing.length === 0;
+  const signature = JSON.stringify(missing.map((d) => [d.id, d.name, d.last_seen, d.usb_present, d.steps])) + "|" + v31.busy;
+  if (!force && signature === v31.signature) {
+    list.querySelectorAll(".missing-last-seen").forEach((el) => { el.textContent = v31LastSeen(el.dataset.seen); });
+    return;
+  }
+  v31.signature = signature;
+  list.innerHTML = "";
+  for (const d of missing) {
+    const card = document.createElement("div");
+    card.className = "missing-device-card";
+    card.dataset.id = d.id;
+    const meta = [d.vendor, d.vid_pid].filter(Boolean).join(" \u00b7 ");
+    let usb = "";
+    if (d.usb_present === true) usb = "<p class=\"hint\">Windows can see this device's USB connection. Click Re-Sync to reconnect its lights.</p>";
+    else if (d.usb_present === false) usb = '<p class="hint">Windows cannot see this device\'s USB connection right now.</p>';
+    card.innerHTML =
+      '<div class="missing-device-head"><strong>' + escHtml(d.name) + '</strong><span class="missing-badge">Missing</span></div>' +
+      '<p>' + escHtml(d.message || "Lighter can't find this device right now.") + '</p>' +
+      '<p class="missing-last-seen" data-seen="' + escHtml(d.last_seen || "") + '">' + escHtml(v31LastSeen(d.last_seen)) + '</p>' +
+      (meta ? '<p class="hint">' + escHtml(meta) + '</p>' : "") + usb +
+      '<ol>' + (d.steps || []).map((s) => "<li>" + escHtml(s) + "</li>").join("") + "</ol>" +
+      '<div class="missing-actions"><button type="button" class="btn btn-small btn-primary missing-check"' + (v31.busy ? " disabled" : "") + '>' +
+      (v31.busy ? "Checking\u2026" : "Check Again") + '</button>' +
+      '<button type="button" class="btn btn-small missing-resync"' + (v31.busy ? " disabled" : "") + '>Re-Sync</button>' +
+      '<button type="button" class="btn btn-small missing-forget"' + (v31.busy ? " disabled" : "") + ' title="Stop showing this device as missing">Forget this device</button></div>';
+    card.querySelector(".missing-check").addEventListener("click", v31CheckAgain);
+    card.querySelector(".missing-resync").addEventListener("click", async () => {
+      v31.busy = true;
+      v31RenderMissing(v31.data, true);
+      try {
+        await api("/api/devices/resync", { method: "POST", body: "{}" });
+        await v31LoadMissing();
+        if (typeof pollState === "function") pollState();
+        v31Message("Re-Sync finished.");
+      } catch (e) { v31Message("Re-Sync failed. Please try again."); }
+      finally { v31.busy = false; await v31LoadMissing(true); }
+    });
+    card.querySelector(".missing-forget").addEventListener("click", async () => {
+      if (!confirm('Forget "' + d.name + '"? Lighter will stop showing it as missing. If you connect it again, Lighter will remember it again.')) return;
+      v31.busy = true;
+      try {
+        const res = await api("/api/devices/forget", { method: "POST", body: JSON.stringify({ id: d.id }) });
+        v31.sequence++;
+        v31.busy = false;
+        v31RenderMissing(res, true);
+        v31Message('Forgot "' + d.name + '".');
+        v26LoadHealth();
+      } catch (e) { v31Message("Could not forget this device. Please try again."); }
+      finally { v31.busy = false; v31RenderMissing(v31.data, true); }
+    });
+    list.appendChild(card);
+  }
+}
+
+async function v31LoadMissing(force) {
+  if (v31.busy && !force) return;
+  const seq = ++v31.sequence;
+  try {
+    const data = await api("/api/devices/missing");
+    if (seq === v31.sequence) v31RenderMissing(data, !!force);
+  } catch (e) { console.error("Missing device status failed", e); }
+}
+
+async function v31CheckAgain() {
+  if (v31.busy) return;
+  v31.busy = true;
+  v31.sequence++;
+  v31RenderMissing(v31.data, true);
+  v31Message("Checking OpenRGB and USB connections\u2026");
+  try {
+    const data = await api("/api/devices/check-again", { method: "POST", body: "{}" });
+    v31.busy = false;
+    v31.sequence++;
+    v31RenderMissing(data, true);
+    v31Message((data.message || "Check finished.") + (data.error ? " " + data.error : ""));
+    v26LoadHealth();
+    if (data.pending && data.pending.length) {
+      clearTimeout(v31.timer);
+      v31.timer = setTimeout(async () => {
+        await v31LoadMissing(true);
+        const left = v31.data ? v31.data.missing_count : 0;
+        v31Message(left ? "Check finished. " + left + (left === 1 ? " device is still missing." : " devices are still missing.")
+                        : "Check finished. All known RGB devices are connected.");
+        v26LoadHealth();
+      }, ((data.debounce_seconds || 6) + 1) * 1000);
+    }
+  } catch (e) {
+    v31Message("Could not check devices. Please try again.");
+  } finally {
+    v31.busy = false;
+    v31RenderMissing(v31.data, true);
+  }
+}
+
+const _v31RenderHealth = v26RenderHealth;
+v26RenderHealth = function (h) {
+  _v31RenderHealth(h);
+  const section = $("healthMissingSection");
+  const list = $("healthMissingList");
+  const missing = (h && h.missing_devices) || [];
+  if (section && list) {
+    section.hidden = missing.length === 0;
+    list.innerHTML = "";
+    for (const d of missing) {
+      const li = document.createElement("li");
+      li.className = "bad";
+      const a = document.createElement("a");
+      a.href = "#deviceStripCard";
+      a.textContent = d.name;
+      a.addEventListener("click", () => { if (typeof v26ToggleHealth === "function") v26ToggleHealth(false); });
+      const span = document.createElement("span");
+      span.appendChild(a);
+      span.appendChild(document.createTextNode(" \u2014 " + v31LastSeen(d.last_seen)));
+      li.appendChild(span);
+      list.appendChild(li);
+    }
+  }
+};
+
+const _v31RenderRecovery = v27RenderRecovery;
+v27RenderRecovery = function (rec) {
+  _v31RenderRecovery(rec);
+  const list = $("healthRecoveryList");
+  const events = (rec && Array.isArray(rec.recent_events)) ? rec.recent_events.slice(0, 3) : [];
+  if (!list) return;
+  Array.from(list.children).forEach((li, i) => {
+    const ev = events[i];
+    if (!ev || (ev.event !== "device_missing" && ev.event !== "device_back")) return;
+    const when = v27ShortTime(ev.timestamp);
+    li.innerHTML = '<span class="rec-dot"></span><span><span class="rec-main">' +
+      escHtml(ev.device + (ev.event === "device_missing" ? " is missing" : " is back online")) +
+      "</span>" + (when ? " \u00b7 " + escHtml(when) : "") + "</span>";
+  });
+};
+
+function initV31() {
+  v31LoadMissing();
+  setInterval(() => { if (!document.hidden) v31LoadMissing(); }, 4000);
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initV31);
+else initV31();

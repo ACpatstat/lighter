@@ -365,6 +365,78 @@ class OpenRGBBridge:
                 )
             return result
 
+    def device_inventory(self) -> Dict[str, Any]:
+        """Cached device list enriched with read-only hardware metadata."""
+        with self._lock:
+            connected = bool(self._connected and self._client)
+            devices = self.list_devices()
+            raw = {idx: dev for idx, dev in self._devices_unlocked()} if connected else {}
+            for d in devices:
+                meta = getattr(raw.get(d["id"]), "metadata", None)
+                if meta is not None:
+                    d["vendor"] = str(getattr(meta, "vendor", "") or "")
+                    d["location"] = str(getattr(meta, "location", "") or "")
+            return {"connected": connected, "devices": devices}
+
+    def readonly_rescan(self) -> Dict[str, Any]:
+        """Read OpenRGB's current device list without launching it or changing lighting modes."""
+        with self._lock:
+            if not OPENRGB_LIB_AVAILABLE:
+                return {"connected": False, "devices": [], "error": "openrgb-python is not installed"}
+            if not is_port_open(self.host, self.port, 0.5):
+                return {"connected": False, "devices": [], "error": "OpenRGB is not running"}
+            fresh = None
+            try:
+                # A separate client leaves the active lighting connection untouched if the read fails.
+                fresh = OpenRGBClient(address=self.host, port=self.port, name="Lighter Check Again")
+                fresh.update()
+                old_devices = self._devices_unlocked() if self._connected else []
+                old_ready = {}
+                old_errors = {}
+                for idx, dev in old_devices:
+                    name = str(getattr(dev, "name", ""))
+                    old_ready.setdefault(name, idx in self._direct_ready)
+                    if idx in self._device_errors:
+                        old_errors.setdefault(name, self._device_errors[idx])
+                if self._connected and self._client:
+                    self._client.update()
+                else:
+                    self._client = fresh
+                    fresh = None
+                    self._connected = True
+                    self._last_error = None
+                ready = set()
+                errors = {}
+                for idx, dev in self._devices_unlocked():
+                    name = str(getattr(dev, "name", ""))
+                    if name in old_ready:
+                        if old_ready[name]:
+                            ready.add(idx)
+                    else:
+                        modes = list(getattr(dev, "modes", []) or [])
+                        active = getattr(dev, "active_mode", None)
+                        if isinstance(active, int) and 0 <= active < len(modes):
+                            if str(getattr(modes[active], "name", "")).lower() == "direct":
+                                ready.add(idx)
+                    if idx not in self._enabled_map:
+                        self._enabled_map[idx] = True
+                    if name in old_errors:
+                        errors[idx] = old_errors[name]
+                self._direct_ready = ready
+                self._device_errors = errors
+                self._last_frame_sig = None
+                return self.device_inventory()
+            except Exception as exc:
+                out = self.device_inventory()
+                out["error"] = "OpenRGB check failed: %s" % exc
+                return out
+            finally:
+                if fresh is not None:
+                    try:
+                        fresh.disconnect()
+                    except Exception:
+                        pass
+
     def _control_for(self, dev_name: str) -> Dict[str, Any]:
         store = self.device_controls
         if store is None:

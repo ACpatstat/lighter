@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Lighter — Unified RGB Control</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.1.0" />
 </head>
 <body>
   <div class="bg-glow" id="bgGlow"></div>
@@ -15,7 +15,7 @@
         <div class="brand-mark" id="brandMark"></div>
         <div>
           <h1>Lighter</h1>
-          <p class="subtitle">Unified Keyboard &amp; PC Lighting</p>
+          <p class="subtitle">Unified Keyboard &amp; PC Lighting <span id="lighterVersion">v3.1.0</span></p>
         </div>
       </div>
       <div class="header-pills">
@@ -35,6 +35,10 @@
             </div>
             <p class="hint" id="healthSummary">Checking your lighting setup&hellip;</p>
             <ul class="health-checks" id="healthChecks"></ul>
+            <div class="health-recovery" id="healthMissingSection" hidden>
+              <div class="hint health-actions-title">Missing Devices</div>
+              <ul class="health-recovery-list" id="healthMissingList"></ul>
+            </div>
             <div class="health-recovery" id="healthRecoverySection">
               <div class="hint health-actions-title">Recent Auto-Recovery</div>
               <ul class="health-recovery-list" id="healthRecoveryList">
@@ -117,6 +121,11 @@
       </div>
       <p class="hint device-strip-hint">Tip: use a device's slider to dim just that device, or its On/Off button to mute it. Everything else stays on your synced look.</p>
       <div class="device-strip" id="deviceStrip"><div class="empty-state">Looking for your RGB devices&hellip;</div></div>
+      <!-- v3.1 Missing Device Helper -->
+      <div class="missing-devices" id="missingDevices" hidden>
+        <div id="missingDeviceList" class="missing-device-list"></div>
+      </div>
+      <p class="hint missing-check-result" id="missingCheckResult" aria-live="polite" hidden></p>
     </section>
 
     <!-- v2.2 One-Click Quick Presets -->
@@ -602,6 +611,6 @@
       </div>
     </div>
   </div>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=3.1.0"></script>
 </body>
 </html>

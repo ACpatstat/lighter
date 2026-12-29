@@ -54,8 +54,10 @@ from .away_mode import AwayModeManager
 from . import custom_scenes as custom_mod
 from .custom_scenes import CustomSceneStore
 from .scene_editor import SceneEditor
+from .known_devices import KnownDeviceTracker
+from .themes import THEMES_BY_ID as _DUP_THEMES_BY_ID
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -315,6 +317,15 @@ recovery_watcher = AutoRecoveryWatcher(
 )
 
 
+known_devices = KnownDeviceTracker(
+    state_dir=STATE_DIR,
+    recovery_log=recovery_watcher.log,
+    get_inventory=bridge.device_inventory,
+    rescan=bridge.readonly_rescan,
+    project_root=PROJECT_ROOT,
+)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if os.name == "nt":
@@ -340,9 +351,11 @@ async def lifespan(_app: FastAPI):
     status_lighting.start()
     away_mode.start()
     scene_editor.start()
+    known_devices.start()
     try:
         yield
     finally:
+        known_devices.stop()
         scene_editor.stop()
         away_mode.stop()
         status_lighting.stop()
@@ -1391,6 +1404,20 @@ def health_summary() -> Dict[str, Any]:
         ok, detail, rec = False, "Could not check auto-recovery: %s" % exc, {}
     checks.append({"id": "recovery", "label": "Auto-Recovery Watcher", "ok": bool(ok), "detail": detail})
 
+    # 7. Known devices missing from OpenRGB (v3.1)
+    try:
+        missing_info = known_devices.status()
+        missing = missing_info["missing"]
+    except Exception:
+        missing = []
+    if missing:
+        missing_detail = "; ".join("%s - %s" % (d["name"], d["last_seen_text"]) for d in missing)
+        missing_detail += ". See Connected RGB Devices for steps to reconnect."
+    else:
+        missing_detail = "No known RGB devices are missing"
+    checks.append({"id": "missing_devices", "label": "Missing RGB Devices", "ok": not missing,
+                   "detail": missing_detail})
+
     healthy = all(c["ok"] for c in checks)
     return {
         "status": "healthy" if healthy else "attention",
@@ -1399,6 +1426,8 @@ def health_summary() -> Dict[str, Any]:
                     else "Some lighting checks need attention - see the list below."),
         "checks": checks,
         "recovery": rec,
+        "missing_devices": missing,
+        "missing_device_count": len(missing),
     }
 
 
@@ -1814,3 +1843,192 @@ def editor_commit() -> Dict[str, Any]:
     res = scene_editor.commit()
     res["state"] = get_state()
     return res
+
+
+# ------------------------------------------------------------------ v3.1: duplicate scenes + missing device helper
+def _neutral_or_invalid(color: Any) -> bool:
+    try:
+        h = custom_mod.normalize_hex(color)
+    except ValueError:
+        return True
+    hue, sat, val = custom_mod.hsv_of(h)
+    return sat < 0.15 or val < 0.08
+
+
+def _editor_mapping(data: Dict[str, Any], fallback_swatches: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Map any scene or saved look into the bright 1-2 color editor model."""
+    if "effect" in data and data.get("color1"):
+        colors = [data.get("color1"), data.get("color2") or data.get("color1")]
+    elif data.get("mode", "theme") not in ("theme", None):
+        colors = list(fallback_swatches or [])
+    elif data.get("color1"):
+        colors = [data.get("color1"), data.get("color2") or data.get("color1")]
+    elif data.get("use_custom_colors") and data.get("custom_colors"):
+        colors = list(data.get("custom_colors") or [])
+    else:
+        theme = _DUP_THEMES_BY_ID.get(str(data.get("theme_id") or "")) or {}
+        colors = list(theme.get("colors") or fallback_swatches or [])
+
+    style = data.get("effect") or data.get("style") or "wave"
+    if data.get("mode") in ("ambient", "audio", "music", "telemetry", "system", "pc_status"):
+        style = "wave"
+    valid = []
+    for c in colors[:2]:
+        try:
+            valid.append(custom_mod.normalize_hex(c))
+        except ValueError:
+            continue
+    vivid = [custom_mod.lift_color(c)[0] for c in valid if not _neutral_or_invalid(c)]
+    if not vivid:
+        vivid = list(favorite_mod.DEFAULT_FAVORITE_SWATCHES)
+    elif len(vivid) == 1 and len(valid) > 1:
+        vivid.append(custom_mod.suggest_partner(vivid[0])["hex"])
+    c1 = vivid[0]
+    c2 = vivid[1] if len(vivid) > 1 else c1
+    try:
+        brightness = float(data.get("brightness") if data.get("brightness") is not None else 100)
+        if brightness != brightness or brightness in (float("inf"), float("-inf")):
+            brightness = 100
+    except (TypeError, ValueError):
+        brightness = 100
+    brightness = max(custom_mod.MIN_BRIGHTNESS, min(100, int(round(brightness))))
+    try:
+        speed = float(data.get("speed") if data.get("speed") is not None else 0.4)
+        if speed != speed or speed in (float("inf"), float("-inf")):
+            speed = 0.4
+    except (TypeError, ValueError):
+        speed = 0.4
+    return {
+        "color1": c1,
+        "color2": c2,
+        "effect": "steady" if str(style).lower() in ("static", "steady", "solid") else "wave",
+        "brightness": brightness,
+        "speed": max(0.1, min(2.0, speed)),
+    }
+
+
+def _duplicate_saved(name: str) -> Tuple[str, Dict[str, Any]]:
+    real = _find_saved_look(name)
+    if real is None:
+        raise HTTPException(status_code=404, detail="Saved look not found: " + name)
+    look = presets.get(real) or {}
+    return real, _editor_mapping(look, presets_mod.describe(look).get("swatches"))
+
+
+def _duplicate_custom(cid: str) -> Tuple[str, Dict[str, Any]]:
+    item = custom_scenes.get(cid)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Custom scene not found: " + cid)
+    return str(item["name"]), _editor_mapping(item)
+
+
+def _quick_mapping(qid: str) -> Tuple[str, Dict[str, Any]]:
+    q = quick_presets.QUICK_BY_ID[qid]
+    return str(q["name"]), _editor_mapping(dict(q["settings"]), list(q.get("swatches") or []))
+
+
+def _theme_mapping(tid: str) -> Tuple[str, Dict[str, Any]]:
+    theme = _DUP_THEMES_BY_ID[tid]
+    return str(theme["name"]), _editor_mapping({
+        "mode": "theme", "theme_id": tid, "style": theme.get("style", "wave"),
+        "speed": theme.get("speed", 0.4), "brightness": 100,
+    })
+
+
+def _resolve_duplicate_source(scene_id: str) -> Tuple[str, Dict[str, Any]]:
+    ref = str(scene_id or "").strip()
+    low = ref.lower()
+    sid = scenes_mod.normalize_scene(ref)
+    if sid == scenes_mod.FAVORITE_ID:
+        fc = _favorite_custom_scene()
+        if fc is not None:
+            _, mapped = _duplicate_custom(fc["id"])
+            return "Favorite", mapped
+        fs = _favorite_saved_name()
+        if fs is not None:
+            _, mapped = _duplicate_saved(fs)
+            return "Favorite", mapped
+        return "Favorite", _editor_mapping(dict(favorite_mod.DEFAULT_FAVORITE_SETTINGS),
+                                           list(favorite_mod.DEFAULT_FAVORITE_SWATCHES))
+    if sid is not None:
+        sc = scenes_mod.SCENE_BY_ID[sid]
+        return str(sc["name"]), _editor_mapping(dict(sc["settings"]), list(sc.get("swatches") or []))
+    if low.startswith("scene:custom:"):
+        ref = ref[len("scene:"):]
+        low = ref.lower()
+    if low.startswith("custom:"):
+        cid = custom_mod.custom_id_from_ref(ref)
+        if cid is None:
+            raise HTTPException(status_code=404, detail="Scene not found: " + str(scene_id))
+        return _duplicate_custom(cid)
+    saved = _saved_look_name(ref)
+    if saved is not None:
+        return _duplicate_saved(saved)
+    if low.startswith("quick:"):
+        qid = quick_presets.normalize_id(ref[6:])
+        if qid:
+            return _quick_mapping(qid)
+        raise HTTPException(status_code=404, detail="Quick preset not found: " + ref[6:])
+    if low.startswith("theme:"):
+        tid = ref[6:]
+        if tid in _DUP_THEMES_BY_ID:
+            return _theme_mapping(tid)
+        raise HTTPException(status_code=404, detail="Theme not found: " + tid)
+    if custom_mod.ID_RE.match(low) and custom_scenes.get(low) is not None:
+        return _duplicate_custom(low)
+    found = custom_scenes.find_by_name(ref)
+    if found is not None:
+        return _duplicate_custom(found["id"])
+    if _find_saved_look(ref):
+        return _duplicate_saved(ref)
+    qid = quick_presets.normalize_id(ref[6:] if low.startswith("scene:") else ref)
+    if qid:
+        return _quick_mapping(qid)
+    raise HTTPException(status_code=404, detail="Scene not found: " + str(scene_id))
+
+
+@app.post("/api/scenes/{scene_id:path}/duplicate")
+def duplicate_scene(scene_id: str) -> Dict[str, Any]:
+    """Create an editable copy. The UI opens it in the editor; this request alone doesn't change lights."""
+    name, mapped = _resolve_duplicate_source(scene_id)
+    try:
+        scene, info = custom_scenes.duplicate(name, mapped)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    pub = custom_mod.CustomSceneStore.public(scene)
+    return {
+        "ok": True,
+        "scene": pub,
+        "source": scene_id,
+        "open_editor": True,
+        "analysis": info,
+        "warnings": info["warnings"],
+        "scenes": _scenes_payload()["scenes"],
+    }
+
+
+@app.get("/api/devices/missing")
+def get_missing_devices() -> Dict[str, Any]:
+    return known_devices.status()
+
+
+@app.post("/api/devices/check-again")
+def check_devices_again() -> Dict[str, Any]:
+    return known_devices.check_again()
+
+
+@app.post("/api/devices/forget")
+async def forget_missing_device(request: Request) -> Dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Expected a JSON object with the device id")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object with the device id")
+    try:
+        from starlette.concurrency import run_in_threadpool
+        return await run_in_threadpool(known_devices.forget, body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Known device not found")

@@ -69,6 +69,9 @@ class RecoveryLog:
             "restored_look": str(event.get("restored_look") or ""),
             "ok": bool(event.get("ok", False)),
         }
+        if event.get("event") in ("device_missing", "device_back"):
+            for key in ("event", "device", "vid_pid", "last_seen"):
+                entry[key] = event.get(key)
         with self._lock:
             rows = self.read_all()
             rows.append(entry)

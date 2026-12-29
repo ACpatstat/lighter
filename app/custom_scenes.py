@@ -340,6 +340,19 @@ class CustomSceneStore:
             self._save()
             return dict(scene), info
 
+    def duplicate(self, name: str, payload: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Atomically create a uniquely named copy, preserving the suffix within MAX_NAME."""
+        with self._lock:
+            base = " ".join(str(name or "Scene").split()) or "Scene"
+            n = 1
+            while True:
+                suffix = " (copy)" if n == 1 else " (copy) %d" % n
+                candidate = base[: MAX_NAME - len(suffix)].rstrip() + suffix
+                if not self._name_taken(candidate):
+                    break
+                n += 1
+            return self.create(dict(payload, name=candidate))
+
     def update(self, cid: str, payload: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         cid = str(cid or "").lower()
         with self._lock:
