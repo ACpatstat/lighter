@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Lighter — Unified RGB Control</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3.2.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.3.0" />
 </head>
 <body>
   <div class="bg-glow" id="bgGlow"></div>
@@ -15,7 +15,7 @@
         <div class="brand-mark" id="brandMark"></div>
         <div>
           <h1>Lighter</h1>
-          <p class="subtitle">Unified Keyboard &amp; PC Lighting <span id="lighterVersion">v3.2.0</span></p>
+          <p class="subtitle">Unified Keyboard &amp; PC Lighting <span id="lighterVersion">v3.3.0</span></p>
         </div>
       </div>
       <div class="header-pills">
@@ -478,14 +478,22 @@
               <label class="switch" title="Turn the Daily Schedule on or off"><input type="checkbox" id="scheduleToggle" /><span></span></label>
             </div>
           </div>
-          <p class="hint">Optional. Each row reads like &ldquo;At 6:00 PM &rarr; Evening&rdquo;. When On, Lighter switches to that scene or look by itself at that time. It stays Off until you turn it on.</p>
+          <div class="sched-next-panel">
+            <div class="sched-next" id="scheduleNext" aria-live="polite">Schedule is off &mdash; turn on to switch scenes automatically</div>
+            <button type="button" class="btn btn-small" id="scheduleSkipBtn" disabled>Skip next</button>
+            <div class="sched-skip-state" id="scheduleSkipState" aria-live="polite" hidden>
+              <span id="scheduleSkipText"></span><button type="button" class="btn btn-small" id="scheduleUnskipBtn">Undo skip</button>
+            </div>
+            <div class="hint" id="scheduleDraft" hidden>Showing a preview of your unsaved changes.</div>
+            <div class="hint" id="schedulePause"></div>
+          </div>
+          <p class="hint">Optional. Each row reads like &ldquo;At 6:00 PM &rarr; Evening&rdquo;. Pick the days for each row and click Save Schedule. When the main switch is On, Lighter switches to that scene or look on those days. When it is Off, no rows run.</p>
           <div class="sched-rows" id="scheduleRows"></div>
           <div class="v21-actions sched-actions">
             <button class="btn btn-small" id="scheduleAddBtn">+ Add Time</button>
             <button class="btn btn-small btn-primary" id="scheduleSaveBtn">Save Schedule</button>
             <span class="hint" id="scheduleSaveResult"></span>
           </div>
-          <div class="sched-next" id="scheduleNext">Next: &mdash;</div>
           <div class="hint" id="scheduleLast"></div>
         </section>
 
@@ -637,6 +645,6 @@
       </div>
     </div>
   </div>
-  <script src="/static/app.js?v=3.2.0"></script>
+  <script src="/static/app.js?v=3.3.0"></script>
 </body>
 </html>

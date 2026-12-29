@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from . import custom_scenes as custom_mod
 from . import scenes as scenes_mod
 from . import quick_presets
-from .scheduler import friendly_time
+from .scheduler import friendly_time, migrate_history_rule
 
 log = logging.getLogger("lighter.scene_history")
 
@@ -112,6 +112,12 @@ class SceneHistory:
         self.redo_stack: List[Dict[str, Any]] = [e for e in h.get("redo", []) if isinstance(e, dict)][-HISTORY_LIMIT:]
         d = _read(self.deleted_path, {"deleted": [], "pending_relinks": {}})
         self.deleted: List[Dict[str, Any]] = [e for e in d.get("deleted", []) if isinstance(e, dict) and e.get("id")]
+        # Preserve undo/redo recorded before the v3.3 schedule migration.
+        for entry in self.undo_stack + self.redo_stack:
+            changes = entry.get("changes") or {}
+            for ch in changes.get("rules", []) if isinstance(changes, dict) else []:
+                for side in ("before", "after"):
+                    migrate_history_rule(ch.get(side))
         pending = d.get("pending_relinks", {})
         self.pending: Dict[str, Dict[str, Any]] = pending if isinstance(pending, dict) else {}
         self._stop = threading.Event()
@@ -486,7 +492,8 @@ class SceneHistory:
         new_name = snap["custom"][restored_key]["name"] if kind == "custom_scene" else restored_key
         for row in entry.get("scheduler_rows") or []:
             rid = str(row["id"])
-            original = {k: _copy(row[k]) for k in ("id", "time", "preset", "label", "enabled") if k in row}
+            original = {k: _copy(row[k]) for k in ("id", "time", "preset", "label", "enabled", "days") if k in row}
+            migrate_history_rule(original)
             if restored_key != entry["key"]:
                 original["preset"] = target
             if original.get("label") in (entry.get("name"), "", None):
@@ -507,6 +514,7 @@ class SceneHistory:
             if cur_target == target or (cur_target in allowed):
                 updated = dict(current)
                 updated["preset"] = original.get("preset", target)
+                updated.pop("fallback_from", None)
                 # Keep a label the user changed after deletion.
                 if current.get("label", "") == fallback.get("label", "") or (detached and cur_target == detached):
                     updated["label"] = original.get("label", new_name)

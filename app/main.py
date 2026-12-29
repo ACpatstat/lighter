@@ -57,7 +57,7 @@ from .scene_editor import SceneEditor
 from .known_devices import KnownDeviceTracker
 from .themes import THEMES_BY_ID as _DUP_THEMES_BY_ID
 
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.3.0"
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -245,11 +245,58 @@ def schedule_options() -> Dict[str, Any]:
     return {"quick_presets": quick, "saved_looks": looks, "scenes": scenes, "themes": themes}
 
 
+def schedule_target_missing(target: str) -> bool:
+    t = str(target or "").strip()
+    low = t.lower()
+    if low.startswith("detached:"):
+        return False
+    sid = scenes_mod.normalize_scene(t)
+    if sid is not None and (sid == scenes_mod.FAVORITE_ID or low.startswith("scene:")
+                            or (sid in scenes_mod.SCENE_BY_ID and not _find_saved_look(t))):
+        return False
+    cid = custom_mod.custom_id_from_ref(t)
+    if cid is not None:
+        return custom_scenes.get(cid) is None
+    saved = _saved_look_name(t)
+    if saved is not None:
+        return _find_saved_look(saved) is None
+    if low.startswith("theme:"):
+        return t[6:] not in _DUP_THEMES_BY_ID
+    if low.startswith("quick:"):
+        return not bool(quick_presets.normalize_id(t[6:]))
+    if quick_presets.normalize_id(t) or _find_saved_look(t) or t in _DUP_THEMES_BY_ID:
+        return False
+    return True
+
+
+def schedule_target_warning(rule: Dict[str, Any]) -> Optional[str]:
+    t = str(rule.get("preset") or "")
+    if t.lower().startswith("detached:"):
+        return "This time is not linked to a saved look. Pick a scene or look to use this time."
+    if t == "favorite" and rule.get("fallback_from"):
+        return "The scene '%s' was deleted. This time uses your Favorite Look instead." % rule["fallback_from"]
+    if schedule_target_missing(t):
+        return "This scene or saved look is no longer available. This time will use your Favorite Look instead."
+    return None
+
+
+def apply_scheduled_row(target: str) -> Dict[str, Any]:
+    if str(target or "").strip().lower().startswith("detached:"):
+        return apply_schedule_target(target)
+    if schedule_target_missing(target):
+        logging.getLogger("lighter.schedule").info("Daily Schedule: '%s' is missing; using Favorite", target)
+        return apply_favorite()
+    result = apply_schedule_target(target)
+    if isinstance(result, dict) and result.get("skipped"):
+        return apply_favorite()
+    return result
+
+
 from .themes import THEMES_BY_ID  # noqa: E402
 
 scheduler = DailyScheduler(
     STATE_DIR,
-    apply_target=apply_schedule_target,
+    apply_target=apply_scheduled_row,
     preset_name=_preset_display_name,
     validate_target=validate_schedule_target,
     options=schedule_options,
@@ -582,7 +629,8 @@ def get_state() -> Dict[str, Any]:
         state["away_mode"] = None
     try:
         sch = scheduler.status()
-        state["schedule"] = {"enabled": sch.get("enabled"), "summary": sch.get("summary"), "next_run": sch.get("next_run")}
+        state["schedule"] = {"enabled": sch.get("enabled"), "summary": sch.get("summary"), "next_run": sch.get("next_run"),
+                                 "next": sch.get("next"), "skip": sch.get("skip")}
     except Exception:
         state["schedule"] = None
     state["recovery"] = recovery_watcher.status(recent_limit=3)
@@ -1217,6 +1265,7 @@ class ScheduleUpdate(BaseModel):
     enabled: Optional[bool] = None
     rules: Optional[List[Dict[str, Any]]] = None
     rows: Optional[List[Dict[str, Any]]] = None
+    slots: Optional[List[Dict[str, Any]]] = None
     add: Optional[Dict[str, Any]] = None
     update: Optional[Dict[str, Any]] = None
     remove: Optional[str] = None
@@ -1225,6 +1274,39 @@ class ScheduleUpdate(BaseModel):
 @app.get("/api/schedule")
 def get_schedule() -> Dict[str, Any]:
     return scheduler.status()
+
+
+class ScheduleSkip(BaseModel):
+    key: Optional[str] = None
+
+
+class SchedulePreview(BaseModel):
+    rules: List[Dict[str, Any]]
+
+
+@app.get("/api/schedule/next")
+def get_schedule_next() -> Dict[str, Any]:
+    st = scheduler.status()
+    return {"enabled": st["enabled"], "next": st["next"], "next_run": st["next_run"],
+            "summary": st["summary"], "skip": st["skip"], "paused_by": st["paused_by"]}
+
+
+@app.post("/api/schedule/skip-next")
+def skip_next_schedule(body: Optional[ScheduleSkip] = None) -> Dict[str, Any]:
+    try:
+        return scheduler.skip_next(body.key if body else None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/schedule/unskip")
+def unskip_schedule() -> Dict[str, Any]:
+    return scheduler.unskip()
+
+
+@app.post("/api/schedule/preview")
+def preview_schedule(body: SchedulePreview) -> Dict[str, Any]:
+    return scheduler.preview(body.rules)
 
 
 @app.post("/api/schedule")
@@ -1704,6 +1786,18 @@ def update_away_mode(body: AwayModeUpdate) -> Dict[str, Any]:
 # ------------------------------------------------------------------ v3.0: custom scenes + scene editor
 scheduler.paused = scene_editor.is_active
 app_profiles.paused = scene_editor.is_active
+
+
+def _schedule_priority() -> Optional[str]:
+    if game_mode.is_active():
+        return "Game Mode"
+    if away_mode.active:
+        return "Away Mode"
+    return None
+
+
+scheduler.priority = _schedule_priority
+scheduler.target_warning = schedule_target_warning
 away_mode.editor_active = scene_editor.is_active
 
 
@@ -1794,10 +1888,11 @@ def delete_custom_scene(scene_id: str) -> Dict[str, Any]:
     if used:
         rules = []
         for r in scheduler.status().get("rules", []):
-            item = {k: r[k] for k in ("id", "time", "preset", "label", "enabled") if k in r}
+            item = {k: r[k] for k in ("id", "time", "preset", "label", "enabled", "days", "fallback_from") if k in r}
             if str(item.get("preset", "")).lower() == "scene:custom:" + cid:
                 item["preset"] = "favorite"
                 item["label"] = ""
+                item["fallback_from"] = str(gone.get("name") or "Custom scene")
                 fallback_rows.append(str(r.get("time")))
             rules.append(item)
         try:

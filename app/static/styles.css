@@ -1037,3 +1037,37 @@ input[type="range"] {
 .relink-prompt[hidden] { display: none !important; }
 .relink-prompt p { margin: 6px 0 10px; }
 .preset-chip .look-rename { flex: none; }
+
+/* v3.3 Smarter Scene Schedule */
+.sched-next-panel {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  margin: 12px 0; padding: 10px 12px; border-radius: 12px;
+  background: rgba(0,240,255,0.06); border: 1px solid rgba(0,240,255,0.25);
+}
+.sched-next-panel .sched-next { margin: 0; flex: 1 1 260px; color: var(--text); font-size: 0.98rem; }
+.sched-skip-state { flex: 1 0 100%; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; color: #ffe066; font-size: 0.9rem; }
+.sched-next-panel [hidden] { display: none !important; }
+#scheduleDraft, #schedulePause { flex-basis: 100%; }
+#schedulePause:empty { display: none; }
+#scheduleSkipBtn:disabled { opacity: 0.45; cursor: default; }
+.sched-row-switch { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 0.84rem; font-weight: 600; white-space: nowrap; }
+.sched-on-text { min-width: 23px; }
+.sched-days { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.sched-day-chips, .sched-day-picks { display: flex; flex-wrap: wrap; gap: 5px; }
+.sched-day, .sched-pick {
+  font-family: inherit; font-size: 0.8rem; font-weight: 600; border-radius: 999px;
+  padding: 4px 10px; cursor: pointer; border: 1px solid var(--border-hi);
+  background: transparent; color: var(--muted);
+}
+.sched-day.selected { background: #00e676; border-color: #00e676; color: #041a0e; }
+.sched-pick { border-style: dashed; color: var(--text); }
+.sched-pick.selected { border-color: #00f0ff; color: #00f0ff; border-style: solid; background: rgba(0,240,255,0.08); }
+.sched-day:focus-visible, .sched-pick:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.sched-warning { grid-column: 1 / -1; color: #ffe066; font-size: 0.83rem; }
+.sched-warning[hidden] { display: none; }
+.sched-row.disabled-row { opacity: 0.78; }
+@media (max-width: 640px) {
+  .sched-row.plain { grid-template-columns: minmax(0, 1fr) auto; }
+  .sched-row.plain .sched-time { grid-column: 1 / -1; grid-row: 2; }
+  .sched-day { padding: 4px 8px; }
+}

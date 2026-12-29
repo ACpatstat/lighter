@@ -1002,6 +1002,8 @@ function refreshScheduleDropdowns() {
   document.querySelectorAll("#scheduleRows .sched-preset").forEach((selEl) => {
     const cur = selEl.value;
     selEl.innerHTML = schedulePresetOptions(cur);
+    const row = selEl.closest(".sched-row");
+    if (row && row.querySelector(".sched-warning")) updateScheduleRowDetails(row);
   });
 }
 
@@ -1012,24 +1014,135 @@ function renderScheduleRows(rules) {
     wrap.innerHTML = '<div class="empty-state">No times yet. Click + Add Time.</div>';
     return;
   }
-  rules.forEach((r, i) => {
+  rules.forEach((r) => {
     const row = document.createElement("div");
     row.className = "sched-row plain" + (r.enabled === false ? " disabled-row" : "");
     row.dataset.id = r.id || "";
-    row.innerHTML = '<input type="checkbox" class="sched-on" title="Use this time"' + (r.enabled === false ? "" : " checked") + " />" +
+    row._days = Array.isArray(r.days) ? r.days.slice() : [0, 1, 2, 3, 4, 5, 6];
+    const on = r.enabled !== false;
+    row.innerHTML =
+      '<label class="sched-row-switch" title="Turn this time on or off">' +
+      '<input type="checkbox" role="switch" class="sched-on" aria-label="Use this time"' + (on ? " checked" : "") + ' />' +
+      '<span class="sched-on-text">' + (on ? "On" : "Off") + '</span></label>' +
       '<span class="sched-word">At</span>' +
       '<input type="time" class="sched-time" aria-label="Time" value="' + escHtml(r.time || "08:00") + '" />' +
       '<span class="sched-word">&rarr;</span>' +
       '<select class="sched-preset" aria-label="Scene or look">' + schedulePresetOptions(r.preset) + "</select>" +
-      '<button class="sched-del" title="Remove this time">&times;</button>';
+      '<button type="button" class="sched-del" title="Remove this time" aria-label="Remove this time">&times;</button>' +
+      '<div class="sched-days" role="group" aria-label="Days of the week">' +
+      '<div class="sched-day-chips">' +
+      SCHED_DAYS.map((d, i) => '<button type="button" class="sched-day" data-day="' + i + '" aria-label="' + d + '" title="' + d + '" aria-pressed="false">' + d.slice(0, 3) + '</button>').join("") +
+      '</div><div class="sched-day-picks">' +
+      '<button type="button" class="sched-pick" data-pick="all">Every day</button>' +
+      '<button type="button" class="sched-pick" data-pick="weekdays">Weekdays</button>' +
+      '<button type="button" class="sched-pick" data-pick="weekends">Weekends</button>' +
+      '</div></div>' +
+      '<div class="sched-warning" role="status" hidden></div>';
     row.querySelector(".sched-on").addEventListener("change", (e) => {
-      v22.schedDirty = true;
       row.classList.toggle("disabled-row", !e.target.checked);
+      scheduleEdited(row);
     });
-    row.querySelectorAll("input, select").forEach((el) => el.addEventListener("input", () => { v22.schedDirty = true; }));
-    row.querySelector(".sched-del").addEventListener("click", () => { v22.schedDirty = true; row.remove(); });
+    row.querySelectorAll(".sched-day").forEach((btn) => btn.addEventListener("click", () => {
+      const d = Number(btn.dataset.day);
+      row._days = row._days.includes(d) ? row._days.filter((x) => x !== d) : row._days.concat(d).sort((a, b) => a - b);
+      scheduleEdited(row);
+    }));
+    row.querySelectorAll(".sched-pick").forEach((btn) => btn.addEventListener("click", () => {
+      const pick = btn.dataset.pick;
+      row._days = pick === "weekdays" ? [0, 1, 2, 3, 4] : pick === "weekends" ? [5, 6] : [0, 1, 2, 3, 4, 5, 6];
+      scheduleEdited(row);
+    }));
+    row.querySelectorAll(".sched-time, .sched-preset").forEach((el) => {
+      el.addEventListener("input", () => scheduleEdited(row));
+      el.addEventListener("change", () => scheduleEdited(row));
+    });
+    row.querySelector(".sched-del").addEventListener("click", () => {
+      row.remove();
+      if (!wrap.querySelector(".sched-row")) wrap.innerHTML = '<div class="empty-state">No times yet. Click + Add Time.</div>';
+      scheduleEdited(null);
+    });
     wrap.appendChild(row);
+    updateScheduleRowDetails(row);
   });
+}
+
+const SCHED_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+let schedPreviewSeq = 0;
+let schedWriteVersion = 0;
+
+function updateScheduleRowDetails(row) {
+  const days = row._days || [];
+  const on = row.querySelector(".sched-on").checked;
+  row.querySelector(".sched-on-text").textContent = on ? "On" : "Off";
+  row.querySelectorAll(".sched-day").forEach((btn) => {
+    const selected = days.includes(Number(btn.dataset.day));
+    btn.classList.toggle("selected", selected);
+    btn.setAttribute("aria-pressed", selected ? "true" : "false");
+  });
+  const key = days.slice().sort((a, b) => a - b).join(",");
+  row.querySelectorAll(".sched-pick").forEach((btn) => {
+    const choices = { all: "0,1,2,3,4,5,6", weekdays: "0,1,2,3,4", weekends: "5,6" };
+    btn.classList.toggle("selected", choices[btn.dataset.pick] === key);
+  });
+  const warnings = [];
+  if (!days.length) warnings.push("Pick at least one day");
+  const preset = row.querySelector(".sched-preset").value;
+  const saved = ((v22.schedule && v22.schedule.rules) || []).find((r) => r.id && r.id === row.dataset.id);
+  if (saved && saved.preset === preset && saved.target_warning) {
+    warnings.push(saved.target_warning);
+  } else if (preset.startsWith("detached:")) {
+    warnings.push("This time is not linked to a saved look. Pick a scene or look to use this time.");
+  } else if (preset.startsWith("preset:") || preset.startsWith("saved:")) {
+    const name = preset.slice(preset.indexOf(":") + 1);
+    if (!(v22.savedPresets || []).some((p) => p.name.toLowerCase() === name.toLowerCase()))
+      warnings.push("This scene or saved look is no longer available. This time will use your Favorite Look instead.");
+  } else if (preset.startsWith("scene:custom:")) {
+    const scenes = (v22.schedule && v22.schedule.scenes) || [];
+    if (!scenes.some((s) => s.value === preset))
+      warnings.push("This scene or saved look is no longer available. This time will use your Favorite Look instead.");
+  }
+  const warning = row.querySelector(".sched-warning");
+  warning.textContent = warnings.join(" · ");
+  warning.hidden = warnings.length === 0;
+}
+
+function scheduleEdited(row) {
+  v22.schedDirty = true;
+  if (row) updateScheduleRowDetails(row);
+  $("scheduleSaveResult").textContent = "You have unsaved changes. Click Save Schedule to keep them.";
+  previewScheduleEdits();
+}
+
+function renderScheduleNext(res) {
+  const next = res.next || {};
+  $("scheduleNext").textContent = next.text || res.summary || res.next_text || "Nothing scheduled";
+  const skip = res.skip;
+  const state = $("scheduleSkipState");
+  state.hidden = !skip;
+  $("scheduleSkipText").textContent = skip ? skip.text + " · " : "";
+  const skipBtn = $("scheduleSkipBtn");
+  skipBtn.hidden = !!skip;
+  skipBtn.disabled = !res.enabled || !(next.at || next.rule_id);
+  skipBtn.title = !res.enabled ? "Turn on the schedule to skip a time" : "Skip only the next scheduled change";
+  const pause = $("schedulePause");
+  pause.textContent = res.enabled && res.paused_by
+    ? "Schedule paused while " + (res.paused_by === "Custom Scene Editor" ? "the Custom Scene Editor is open"
+      : res.paused_by === "Game Mode" ? "Game Mode is on" : "Away Mode is active") + "."
+    : "";
+  const draft = $("scheduleDraft");
+  draft.hidden = !v22.schedDirty;
+}
+
+async function previewScheduleEdits() {
+  const seq = ++schedPreviewSeq;
+  try {
+    const res = await api("/api/schedule/preview", { method: "POST", body: JSON.stringify({ rules: collectScheduleRows() }) });
+    if (seq !== schedPreviewSeq || !v22.schedDirty) return;
+    renderScheduleNext(res);
+  } catch (e) {
+    // Incomplete times are expected while the user is editing.
+    if (seq === schedPreviewSeq && v22.schedule) renderScheduleNext(v22.schedule);
+  }
 }
 
 function renderScheduleStatus(res) {
@@ -1038,7 +1151,9 @@ function renderScheduleStatus(res) {
   pill.className = "status-pill " + (res.enabled ? "on" : "off");
   const t = $("scheduleToggle");
   if (document.activeElement !== t) t.checked = !!res.enabled;
-  $("scheduleNext").textContent = res.summary || res.next_text || (res.next_run ? "Next: " + res.next_run.human : "Next: \u2014");
+  renderScheduleNext(res);
+  if (v22.schedDirty) previewScheduleEdits();
+  document.querySelectorAll("#scheduleRows .sched-row").forEach((row) => updateScheduleRowDetails(row));
   const last = res.last_triggered;
   $("scheduleLast").textContent = last
     ? "Last ran: " + (last.when || last.at) + " \u2192 " + (last.label || last.preset_name || last.preset) + (last.ok === false ? " (failed: " + (last.error || "") + ")" : "")
@@ -1048,11 +1163,22 @@ function renderScheduleStatus(res) {
 async function loadSchedule(force) {
   if (!$("scheduleCard")) return;
   try {
+    const version = schedWriteVersion;
     const [res, pr] = await Promise.all([api("/api/schedule"), api("/api/presets").catch(() => ({ presets: [] }))]);
+    if (version !== schedWriteVersion) return;
+    const prev = v22.schedule;
     v22.schedule = res;
+    const oldPresets = JSON.stringify(v22.savedPresets || []);
     v22.savedPresets = pr.presets || [];
+    if (force || !v22.schedDirty) {
+      const changed = !prev || JSON.stringify(prev.rules) !== JSON.stringify(res.rules)
+        || JSON.stringify(prev.scenes) !== JSON.stringify(res.scenes)
+        || oldPresets !== JSON.stringify(v22.savedPresets);
+      const wrap = $("scheduleRows");
+      const editing = wrap.contains(document.activeElement);
+      if (force || (changed && !editing)) renderScheduleRows(res.rules || []);
+    }
     renderScheduleStatus(res);
-    if (force || !v22.schedDirty) renderScheduleRows(res.rules || []);
   } catch (e) { console.error(e); }
 }
 
@@ -1062,30 +1188,46 @@ function collectScheduleRows() {
     time: row.querySelector(".sched-time").value,
     preset: row.querySelector(".sched-preset").value,
     enabled: row.querySelector(".sched-on").checked,
+    days: (row._days || [0, 1, 2, 3, 4, 5, 6]).slice(),
   }));
 }
 
 async function saveSchedule() {
   const out = $("scheduleSaveResult");
   const rules = collectScheduleRows();
-  if (rules.some((r) => !r.time)) { out.textContent = "Please pick a time for every row."; return; }
+  if (rules.some((r) => !r.time)) { out.textContent = "Please pick a time for every row."; return false; }
   try {
+    const snapshot = JSON.stringify(rules);
+    schedWriteVersion++;
     const res = await api("/api/schedule", { method: "POST", body: JSON.stringify({ rules }) });
-    v22.schedDirty = false;
+    schedWriteVersion++;
+    schedPreviewSeq++;
     v22.schedule = res;
+    if (JSON.stringify(collectScheduleRows()) === snapshot) {
+      v22.schedDirty = false;
+      renderScheduleRows(res.rules || []);
+    }
     renderScheduleStatus(res);
-    renderScheduleRows(res.rules || []);
-    out.textContent = "Saved.";
-    setTimeout(() => { out.textContent = ""; }, 2500);
+    out.textContent = v22.schedDirty ? "You have unsaved changes. Click Save Schedule to keep them." : "Saved.";
+    setTimeout(() => { if (out.textContent === "Saved.") out.textContent = ""; }, 2500);
+    return true;
   } catch (e) {
     out.textContent = "Could not save. Check each time looks like HH:MM.";
+    return false;
   }
 }
 
 async function toggleSchedule() {
   const want = $("scheduleToggle").checked;
   try {
+    if (want && v22.schedDirty) {
+      const saved = await saveSchedule();
+      if (!saved) { $("scheduleToggle").checked = !want; return; }
+    }
+    schedWriteVersion++;
     const res = await api("/api/schedule", { method: "POST", body: JSON.stringify({ enabled: want }) });
+    schedWriteVersion++;
+    schedPreviewSeq++;
     v22.schedule = res;
     renderScheduleStatus(res);
   } catch (e) {
@@ -1093,11 +1235,41 @@ async function toggleSchedule() {
   }
 }
 
+async function skipNextSchedule() {
+  try {
+    if (v22.schedDirty && !(await saveSchedule())) return;
+    $("scheduleSkipBtn").disabled = true;
+    schedWriteVersion++;
+    const res = await api("/api/schedule/skip-next", { method: "POST", body: JSON.stringify({}) });
+    schedWriteVersion++;
+    schedPreviewSeq++;
+    v22.schedule = res;
+    renderScheduleStatus(res);
+  } catch (e) {
+    await loadSchedule(false);
+    $("scheduleSaveResult").textContent = "Could not skip the next time. Please try again.";
+  }
+}
+
+async function unskipSchedule() {
+  try {
+    schedWriteVersion++;
+    const res = await api("/api/schedule/unskip", { method: "POST", body: JSON.stringify({}) });
+    schedWriteVersion++;
+    schedPreviewSeq++;
+    v22.schedule = res;
+    renderScheduleStatus(res);
+  } catch (e) {
+    $("scheduleSaveResult").textContent = "Could not undo the skip. Please try again.";
+  }
+}
+
 function addScheduleRow() {
   v22.schedDirty = true;
   const rules = collectScheduleRows();
-  rules.push({ id: "", time: "18:00", preset: "scene:evening", enabled: true });
+  rules.push({ id: "", time: "18:00", preset: "scene:evening", enabled: true, days: [0, 1, 2, 3, 4, 5, 6] });
   renderScheduleRows(rules);
+  scheduleEdited(null);
 }
 
 async function copyRemoteUrl() {
@@ -1122,6 +1294,8 @@ function bindV22() {
   $("scheduleToggle")?.addEventListener("change", toggleSchedule);
   $("scheduleSaveBtn")?.addEventListener("click", saveSchedule);
   $("scheduleAddBtn")?.addEventListener("click", addScheduleRow);
+  $("scheduleSkipBtn")?.addEventListener("click", skipNextSchedule);
+  $("scheduleUnskipBtn")?.addEventListener("click", unskipSchedule);
   loadQuickPresets().then(() => loadSchedule(true));
   setInterval(() => loadSchedule(false), 10000);
   setInterval(loadQuickPresets, 20000);

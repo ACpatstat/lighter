@@ -226,7 +226,7 @@ stt = sch.status(datetime(2026, 12, 28, 12, 0))
 check("migration keeps v2.2 rules", [r["id"] for r in stt["rules"]] == ["morning_focus", "legacy"], stt["rules"])
 check("migration normalizes legacy saved: to preset:", stt["rules"][1]["preset"] == "preset:My Look", stt["rules"][1])
 check("migrated schedule stays off", stt["enabled"] is False)
-check("off summary is plain English", stt["summary"] == "Off \u2014 turn on to switch scenes automatically", stt["summary"])
+check("off summary is plain English", stt["summary"] == "Schedule is off \u2014 turn on to switch scenes automatically", stt["summary"])
 check("rows expose plain-English text", stt["rows"][0]["text"] == "At 8:00 AM \u2192 Morning Focus"
       or stt["rows"][0]["text"].startswith("At 8:00 AM"), stt["rows"][0])
 
@@ -235,7 +235,7 @@ stt = sch.update({"rows": [{"id": "a", "time": "08:00", "target": "scene:work"},
 check("rows alias accepted (target key)", [r["preset"] for r in stt["rules"]] == ["scene:work", "scene:evening"], stt["rules"])
 stt = sch.update({"enabled": True})
 s_noon = sch.status(datetime(2026, 12, 28, 12, 0))
-check("on summary: Next: Evening at 6:00 PM", s_noon["summary"] == "Next: Evening at 6:00 PM", s_noon["summary"])
+check("on summary: Next: Evening at 6:00 PM", s_noon["summary"] == "Next: Evening at 6:00 PM today", s_noon["summary"])
 s_night = sch.status(datetime(2026, 12, 28, 23, 0))
 check("on summary after last row points to tomorrow", s_night["summary"].startswith("Next: ") and "8:00 AM" in s_night["summary"],
       s_night["summary"])
@@ -348,7 +348,7 @@ try:
           code == 200 and [r["target"] for r in rows] == ["scene:work", "scene:relax", "scene:evening"][:0] + ["scene:work", "scene:evening", "favorite"],
           [r.get("target") for r in rows])
     check("rows read plain English", rows and rows[1]["text"] == "At 6:00 PM \u2192 Evening", rows[1]["text"] if rows else None)
-    check("schedule off summary", sch.get("enabled") is False and sch.get("summary") == "Off \u2014 turn on to switch scenes automatically",
+    check("schedule off summary", sch.get("enabled") is False and sch.get("summary") == "Schedule is off \u2014 turn on to switch scenes automatically",
           sch.get("summary"))
     code, sch = req("/api/schedule", "POST", {"enabled": True})
     check("schedule on summary starts with Next:", str(sch.get("summary", "")).startswith("Next: "), sch.get("summary"))

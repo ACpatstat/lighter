@@ -76,3 +76,8 @@ The Custom Scene Editor has **Undo last change** and **Redo** (up to 20 steps ea
 The **Undo** and **Redo** buttons below Scenes also reverse saving, renaming, duplicating, deleting and restoring custom scenes and saved looks.
 Deleted items stay in **Recently Deleted** for 30 days. **Restore** brings one back and offers to restore its schedule and Favorite links.
 Run the browser test with `python tests/browser_v32.py` (requires Node, Playwright and Chromium).
+
+## Smarter Scene Schedule (v3.3)
+The Time-of-Day Scene Scheduler lets each row choose days of the week and turn itself on or off.
+The main switch stays off by default. **Skip next** skips only the next scheduled change, and **Undo skip** cancels that skip.
+The schedule pauses while the Custom Scene Editor, Game Mode or Away Mode is active.

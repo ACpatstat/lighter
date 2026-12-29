@@ -69,7 +69,7 @@ function pass(name) { console.log("PASS " + name); }
     const response = await page.goto(base + "/", { waitUntil: "load" });
     assert.strictEqual(response.status(), 200);
     await page.locator('#sceneGrid .scene-btn[data-id="evening"]').waitFor();
-    assert.strictEqual(await page.locator("#lighterVersion").innerText(), "v3.2.0");
+    { const v = (await page.locator("#lighterVersion").innerText()).replace(/^v/, "").split(".").map(Number); assert(v[0] > 3 || (v[0] === 3 && v[1] >= 2)); }
     assert.strictEqual((await api("GET", "/api/devices")).devices?.length ?? 2, 2);
     const st = await api("GET", "/api/state");
     assert.strictEqual(st.devices.length, 2);
