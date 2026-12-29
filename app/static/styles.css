@@ -1022,3 +1022,18 @@ input[type="range"] {
 .missing-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .preset-chip .scene-duplicate { flex: none; }
 .missing-check-result { margin: 10px 0 0; }
+
+/* v3.2 Redo, scene history + Recently Deleted */
+.scene-history { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.scene-history .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.scene-history .btn:disabled, #seRedoBtn:disabled { opacity: .45; cursor: default; }
+#sceneHistoryStatus.warning { color: #FFD600; }
+.recently-deleted { margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.12); }
+.recently-deleted-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; max-height: 360px; overflow-y: auto; }
+.recently-deleted-item { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border: 1px solid rgba(255,255,255,.14); border-radius: 10px; }
+.recently-deleted-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.recently-deleted-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.relink-prompt { margin-top: 10px; padding: 12px 14px; border: 1px solid #00E676; border-radius: 10px; background: rgba(0,230,118,.08); }
+.relink-prompt[hidden] { display: none !important; }
+.relink-prompt p { margin: 6px 0 10px; }
+.preset-chip .look-rename { flex: none; }

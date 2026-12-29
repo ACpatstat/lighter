@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Lighter — Unified RGB Control</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3.1.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.2.0" />
 </head>
 <body>
   <div class="bg-glow" id="bgGlow"></div>
@@ -15,7 +15,7 @@
         <div class="brand-mark" id="brandMark"></div>
         <div>
           <h1>Lighter</h1>
-          <p class="subtitle">Unified Keyboard &amp; PC Lighting <span id="lighterVersion">v3.1.0</span></p>
+          <p class="subtitle">Unified Keyboard &amp; PC Lighting <span id="lighterVersion">v3.2.0</span></p>
         </div>
       </div>
       <div class="header-pills">
@@ -150,8 +150,15 @@
         </div>
       </div>
 
+      <!-- v3.2 App-level scene history -->
+      <div class="scene-history" id="sceneHistory" aria-label="Scene and saved look history">
+        <button type="button" class="btn btn-small" id="historyUndoBtn" disabled>&#8630; Undo</button>
+        <button type="button" class="btn btn-small" id="historyRedoBtn" disabled>&#8631; Redo</button>
+        <span class="hint" id="sceneHistoryStatus" role="status" aria-live="polite"></span>
+      </div>
+
       <!-- v3.0 Custom Scene Editor -->
-      <div class="scene-editor" id="sceneEditor" hidden>
+      <div class="scene-editor" id="sceneEditor" hidden tabindex="-1">
         <div class="saved-looks-head">
           <h3 id="sceneEditorTitle">Create a Custom Scene</h3>
           <span class="hint">Pick colors, an effect and brightness. Your lights and the preview bar change live. Nothing is kept until you click Save as Scene.</span>
@@ -200,7 +207,8 @@
         </div>
         <div class="se-actions">
           <button type="button" class="btn btn-primary" id="seSaveBtn">&#128190; Save as Scene</button>
-          <button type="button" class="btn" id="seUndoBtn" disabled>&#8630; Undo last change</button>
+          <button type="button" class="btn" id="seUndoBtn" disabled title="Undo last change (Ctrl+Z)">&#8630; Undo last change</button>
+          <button type="button" class="btn" id="seRedoBtn" disabled title="Redo (Ctrl+Y or Ctrl+Shift+Z)">&#8631; Redo</button>
           <button type="button" class="btn" id="seCancelBtn">&#10005; Cancel</button>
           <span class="hint" id="seStatus" aria-live="polite"></span>
         </div>
@@ -224,6 +232,24 @@
           <button class="btn btn-primary btn-small" id="savePresetBtn">&#128190; Save Current Look</button>
         </div>
         <div class="preset-chips looks-chips" id="presetChips"><div class="empty-state">No saved looks yet. Set up your lights the way you like, type a name, and click Save Current Look.</div></div>
+      </div>
+
+      <!-- v3.2 Recently Deleted -->
+      <div class="recently-deleted" id="recentlyDeleted">
+        <div class="saved-looks-head">
+          <h3>Recently Deleted</h3>
+          <span class="mono-tag" id="recentlyDeletedCount">0</span>
+          <span class="hint">Deleted custom scenes and saved looks stay here for 30 days. Click Restore to get one back.</span>
+        </div>
+        <div class="relink-prompt" id="relinkPrompt" role="alert" aria-labelledby="relinkPromptTitle" hidden>
+          <strong id="relinkPromptTitle"></strong>
+          <p id="relinkPromptText"></p>
+          <div class="recently-deleted-actions">
+            <button type="button" class="btn btn-small btn-primary" id="relinkYes">Yes</button>
+            <button type="button" class="btn btn-small" id="relinkNo">No</button>
+          </div>
+        </div>
+        <div class="recently-deleted-list" id="recentlyDeletedList"></div>
       </div>
     </section>
 
@@ -611,6 +637,6 @@
       </div>
     </div>
   </div>
-  <script src="/static/app.js?v=3.1.0"></script>
+  <script src="/static/app.js?v=3.2.0"></script>
 </body>
 </html>

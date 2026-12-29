@@ -62,6 +62,7 @@ class SceneEditor:
         self.game_mode_was_active = False
         self.draft: Optional[Dict[str, Any]] = None
         self.undo_stack: List[Dict[str, Any]] = []
+        self.redo_stack: List[Dict[str, Any]] = []
         self.last_touch = 0.0
         self.started_at = 0.0
         self.last_end: Optional[Dict[str, Any]] = None
@@ -142,6 +143,9 @@ class SceneEditor:
                 "undo_depth": len(self.undo_stack),
                 "can_undo": bool(self.undo_stack),
                 "undo_limit": UNDO_DEPTH,
+                "redo_depth": len(self.redo_stack),
+                "can_redo": bool(self.redo_stack),
+                "redo_limit": UNDO_DEPTH,
                 "timeout_s": self.timeout_s,
                 "seconds_until_auto_cancel": None if idle is None else round(max(0.0, self.timeout_s - idle), 1),
                 "snapshot": dict(self.snapshot) if self.snapshot else None,
@@ -167,6 +171,7 @@ class SceneEditor:
                 except Exception:
                     self.game_mode_was_active = False
             self.undo_stack = []
+            self.redo_stack = []
             self.session_id = "%x" % int(time.time() * 1000)
             self.started_at = time.monotonic()
             self._touch()
@@ -202,6 +207,7 @@ class SceneEditor:
             new = self._draft_from_payload(payload or {}, self.draft)
             if self.draft is not None and _draft_key(new) != _draft_key(self.draft):
                 self.undo_stack.append(dict(self.draft))
+                self.redo_stack = []
                 if len(self.undo_stack) > UNDO_DEPTH:
                     self.undo_stack = self.undo_stack[-UNDO_DEPTH:]
             self.draft = new
@@ -226,16 +232,37 @@ class SceneEditor:
                 out["undone"] = False
                 return out
             prev = self.undo_stack.pop()
+            if self.draft is not None:
+                self.redo_stack.append(dict(self.draft))
+                self.redo_stack = self.redo_stack[-UNDO_DEPTH:]
             self.draft = prev
             self._show(prev)
             out = self.status()
             out["undone"] = True
             return out
 
+    def redo(self) -> Dict[str, Any]:
+        with self._lock:
+            if not self.active or not self.redo_stack:
+                out = self.status()
+                out["redone"] = False
+                return out
+            self._touch()
+            nxt = self.redo_stack.pop()
+            if self.draft is not None:
+                self.undo_stack.append(dict(self.draft))
+                self.undo_stack = self.undo_stack[-UNDO_DEPTH:]
+            self.draft = nxt
+            self._show(nxt)
+            out = self.status()
+            out["redone"] = True
+            return out
+
     def _end(self, reason: str) -> None:
         self.active = False
         self.session_id = None
         self.undo_stack = []
+        self.redo_stack = []
         self.last_end = {"reason": reason, "at": time.strftime("%I:%M:%S %p")}
         self.draft = None
         self.snapshot = None

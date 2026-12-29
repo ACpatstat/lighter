@@ -70,3 +70,9 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8742/api/alert" `
 
 ## Local-Only Safety
 Lighter binds strictly to `127.0.0.1:8742` and has zero external CDN dependencies, so it works 100% offline.
+
+## Undo, Redo and Recently Deleted (v3.2)
+The Custom Scene Editor has **Undo last change** and **Redo** (up to 20 steps each). While editing, use Ctrl+Z to undo and Ctrl+Y or Ctrl+Shift+Z to redo.
+The **Undo** and **Redo** buttons below Scenes also reverse saving, renaming, duplicating, deleting and restoring custom scenes and saved looks.
+Deleted items stay in **Recently Deleted** for 30 days. **Restore** brings one back and offers to restore its schedule and Favorite links.
+Run the browser test with `python tests/browser_v32.py` (requires Node, Playwright and Chromium).

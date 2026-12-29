@@ -13,7 +13,12 @@ async function api(path, options = {}) {
     ...options,
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const data = await res.json();
+  const method = String(options.method || "GET").toUpperCase();
+  if (method !== "GET" && /^\/api\/(scenes\/custom|presets|scenes\/.+\/duplicate)/.test(path) && !/\/apply$/.test(path)) {
+    if (typeof v32ScheduleRefresh === "function" && document.getElementById("historyUndoBtn")) v32ScheduleRefresh();
+  }
+  return data;
 }
 
 function deviceIcon(type) {
@@ -551,9 +556,17 @@ async function loadPresets() {
         } catch (e) { console.error("Star favorite failed", e); }
       });
       chip.insertBefore(v31DuplicateButton("preset:" + p.name, p.name), chip.querySelector(".preset-del"));
+      const renameLook = document.createElement("button");
+      renameLook.type = "button";
+      renameLook.className = "btn btn-small scene-tool look-rename";
+      renameLook.textContent = "Rename";
+      renameLook.title = "Rename this saved look";
+      renameLook.setAttribute("aria-label", "Rename saved look " + p.name);
+      renameLook.addEventListener("click", (ev) => { ev.stopPropagation(); v32RenameLook(p); });
+      chip.insertBefore(renameLook, chip.querySelector(".preset-del"));
       chip.querySelector(".preset-del").addEventListener("click", async (ev) => {
         ev.stopPropagation();
-        if (!window.confirm('Delete the saved look "' + p.name + '"?')) return;
+        if (!window.confirm('Delete the saved look "' + p.name + '"? You can restore it from Recently Deleted for 30 days.')) return;
         await api("/api/presets/" + encodeURIComponent(p.name), { method: "DELETE" });
         loadPresets();
         refreshFavorite();
@@ -975,7 +988,7 @@ function schedulePresetOptions(selected) {
     || sel === "favorite" || V29_SCENES.some((x) => x.value === sel) || themes.some((t) => t.value === sel)
     || v30Custom.some((x) => x.value === sel);
   if (sel && !matched) {
-    const friendly = sel.replace(/^(preset:|saved:|theme:)/, "");
+    const friendly = sel.startsWith("detached:") ? "Not linked (schedule time skipped)" : sel.replace(/^(preset:|saved:|theme:)/, "");
     const missing = sel.startsWith("preset:") || sel.startsWith("saved:") || sel.startsWith("scene:custom:");
     looks += opt(sel, missing ? friendly + " (deleted look)" : friendly, true);
   }
@@ -2024,6 +2037,8 @@ function v30ApplyStatus(res) {
   if (!res) return;
   const undo = $("seUndoBtn");
   if (undo) undo.disabled = !res.can_undo;
+  const redo = $("seRedoBtn");
+  if (redo) redo.disabled = !res.can_redo;
   const a = res.analysis;
   if (a) {
     v30.lastAnalysis = a;
@@ -2060,19 +2075,23 @@ function v30ApplyStatus(res) {
   }
 }
 
-async function v30SendPreview() {
-  if (!v30.open) return;
-  try {
-    const res = await api("/api/editor/preview", { method: "POST", body: JSON.stringify(v30Draft()) });
-    v30ApplyStatus(res);
-    if (typeof pollState === "function") pollState();
-  } catch (e) { console.error("Preview failed", e); }
+function v30SendPreview() {
+  if (!v30.open) return Promise.resolve();
+  const draft = v30Draft();
+  return v32EditorQueue(async () => {
+    if (!v30.open) return;
+    try {
+      const res = await api("/api/editor/preview", { method: "POST", body: JSON.stringify(draft) });
+      v30ApplyStatus(res);
+      if (typeof pollState === "function") pollState();
+    } catch (e) { console.error("Preview failed", e); }
+  });
 }
 
 function v30QueuePreview() {
   v30RenderControls();
   clearTimeout(v30.debounce);
-  v30.debounce = setTimeout(v30SendPreview, 130); // debounced so OpenRGB is not flooded
+  v30.debounce = setTimeout(() => { v30.debounce = null; v30SendPreview(); }, 130); // debounced so OpenRGB is not flooded
 }
 
 function v30FillFromScene(sc) {
@@ -2124,6 +2143,7 @@ function v30ClosePanel() {
 
 async function v30Cancel() {
   try {
+    await v32EditorChain;
     await api("/api/editor/cancel", { method: "POST", body: "{}" });
   } catch (e) { console.error(e); }
   v30ClosePanel();
@@ -2131,15 +2151,12 @@ async function v30Cancel() {
   loadScenes();
 }
 
-async function v30Undo() {
-  try {
-    const res = await api("/api/editor/undo", { method: "POST", body: "{}" });
-    if (res.draft) {
-      v30FillFromScene(Object.assign({}, res.draft, { name: $("seName")?.value || "" }));
-    }
-    v30ApplyStatus(res);
-    if (typeof pollState === "function") pollState();
-  } catch (e) { console.error(e); }
+function v30Undo() {
+  return v32EditorStep("undo");
+}
+
+function v30Redo() {
+  return v32EditorStep("redo");
 }
 
 async function v30Save() {
@@ -2150,6 +2167,8 @@ async function v30Save() {
   const body = { name, color1: d.color1, color2: d.two_colors ? d.color2 : d.color1, effect: d.effect, speed: d.speed, brightness: d.brightness };
   try {
     let res;
+    if (v30.debounce) { clearTimeout(v30.debounce); v30.debounce = null; v30SendPreview(); }
+    await v32EditorChain;
     if (v30.editingId) {
       res = await api("/api/scenes/custom/" + encodeURIComponent(v30.editingId), { method: "PUT", body: JSON.stringify(body) });
     } else {
@@ -2168,7 +2187,7 @@ async function v30Save() {
 }
 
 async function v30DeleteScene(sc) {
-  if (!confirm('Delete the custom scene "' + sc.name + '"? This cannot be undone.')) return;
+  if (!confirm('Delete the custom scene "' + sc.name + '"? You can restore it from Recently Deleted for 30 days.')) return;
   try {
     const res = await api("/api/scenes/custom/" + encodeURIComponent(sc.custom_id), { method: "DELETE" });
     if (res.warnings && res.warnings.length) alert(res.warnings.join("\n"));
@@ -2516,3 +2535,299 @@ function initV31() {
 }
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initV31);
 else initV31();
+
+
+// ---------------------------------------------------------------- v3.2: Redo, scene history, Recently Deleted
+const v32 = { busy: false, deletedSig: "", prompts: [], refreshSeq: 0, timer: null, history: null };
+
+async function v32Request(path, method = "POST", body) {
+  const options = { method, headers: { "Content-Type": "application/json" } };
+  if (method !== "GET" && method !== "DELETE") options.body = JSON.stringify(body || {});
+  const res = await fetch(path, options);
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* empty response */ }
+  if (!res.ok) {
+    const detail = data && data.detail;
+    throw new Error(typeof detail === "string" ? detail : "HTTP " + res.status);
+  }
+  return data;
+}
+
+function v32Message(text, warning = false) {
+  const el = $("sceneHistoryStatus");
+  if (!el) return;
+  el.textContent = text || "";
+  el.classList.toggle("warning", !!warning);
+}
+
+function v32RenderHistory(h) {
+  if (!h) return;
+  v32.history = h;
+  [["historyUndoBtn", "↶ ", h.can_undo, h.undo_label, "Undo"],
+   ["historyRedoBtn", "↷ ", h.can_redo, h.redo_label, "Redo"]].forEach(([id, icon, can, label, fallback]) => {
+    const b = $(id);
+    if (!b) return;
+    b.disabled = v32.busy || !can;
+    b.textContent = icon + (can ? label : fallback);
+    b.title = can ? label : "Nothing to " + fallback.toLowerCase();
+  });
+}
+
+function v32Ago(iso) {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "recently";
+  const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (sec < 60) return "just now";
+  for (const [unit, size] of [["day", 86400], ["hour", 3600], ["minute", 60]]) {
+    if (sec >= size) {
+      const n = Math.floor(sec / size);
+      return n + " " + unit + (n === 1 ? "" : "s") + " ago";
+    }
+  }
+  return "just now";
+}
+
+function v32RenderDeleted(data) {
+  const list = $("recentlyDeletedList");
+  if (!list || !data) return;
+  const items = data.deleted || [];
+  if ($("recentlyDeletedCount")) $("recentlyDeletedCount").textContent = String(items.length);
+  const rows = items.map((e) => e.name + ": " + (e.type === "custom_scene" ? "custom scene" : "saved look") + ", deleted " + v32Ago(e.deleted_at));
+  const sig = JSON.stringify([items.map((e) => e.id), rows, v32.busy]);
+  if (sig === v32.deletedSig) return;
+  v32.deletedSig = sig;
+  list.innerHTML = "";
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "Nothing here. Deleted scenes and saved looks will appear here.";
+    list.appendChild(empty);
+    return;
+  }
+  items.forEach((e, i) => {
+    const row = document.createElement("div");
+    row.className = "recently-deleted-item";
+    row.dataset.deletedId = e.id;
+    const text = document.createElement("div");
+    text.className = "recently-deleted-text";
+    const main = document.createElement("span");
+    main.textContent = rows[i];
+    const sub = document.createElement("span");
+    sub.className = "hint";
+    const days = e.days_remaining ?? 30;
+    sub.textContent = days <= 1 ? "Removed for good within a day" : "Kept for " + days + " more days";
+    text.append(main, sub);
+    const actions = document.createElement("div");
+    actions.className = "recently-deleted-actions";
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.className = "btn btn-small btn-primary deleted-restore";
+    restore.textContent = "Restore";
+    restore.setAttribute("aria-label", "Restore " + e.name);
+    restore.disabled = v32.busy;
+    restore.addEventListener("click", () => v32Restore(e));
+    const forever = document.createElement("button");
+    forever.type = "button";
+    forever.className = "btn btn-small deleted-forever";
+    forever.textContent = "Delete forever";
+    forever.setAttribute("aria-label", "Delete " + e.name + " forever");
+    forever.disabled = v32.busy;
+    forever.addEventListener("click", () => v32DeleteForever(e));
+    actions.append(restore, forever);
+    row.append(text, actions);
+    list.appendChild(row);
+  });
+}
+
+async function v32Refresh() {
+  const seq = ++v32.refreshSeq;
+  try {
+    const [h, d] = await Promise.all([v32Request("/api/history", "GET"), v32Request("/api/deleted", "GET")]);
+    if (seq !== v32.refreshSeq) return;
+    v32RenderHistory(h);
+    v32RenderDeleted(d);
+  } catch (e) {
+    v32Message("Could not load scene history. Refresh the page and try again.", true);
+  }
+}
+
+function v32ScheduleRefresh() {
+  clearTimeout(v32.timer);
+  v32.timer = setTimeout(v32Refresh, 60);
+}
+
+async function v32RefreshAll() {
+  await Promise.allSettled([loadScenes(), loadPresets(), loadSchedule(false), refreshFavorite()]);
+  await v32Refresh();
+}
+
+async function v32Step(direction) {
+  if (v32.busy) return;
+  v32.busy = true;
+  ["historyUndoBtn", "historyRedoBtn"].forEach((id) => { if ($(id)) $(id).disabled = true; });
+  try {
+    const endpoint = direction === "redo" ? "/api/history/redo" : "/api/history/undo";
+    const res = await v32Request(endpoint, "POST", {});
+    if (res.changed) {
+      if (v30.open && v30.editingId) {
+        const scenes = await v32Request("/api/scenes/custom", "GET");
+        const exists = (scenes.custom_scenes || []).some((s) => s.custom_id === v30.editingId);
+        if (!exists) await v30Cancel();
+      }
+      v32.prompts = [];
+      v32RenderPrompt();
+      const warnings = res.warnings || [];
+      v32Message((direction === "undo" ? "Undid: " : "Redid: ") + res.label + (warnings.length ? ". " + warnings.join(" ") : ""), warnings.length > 0);
+    } else {
+      v32Message(direction === "undo" ? "Nothing to undo." : "Nothing to redo.");
+    }
+  } catch (e) {
+    v32Message("Could not " + direction + ": " + e.message, true);
+  } finally {
+    v32.busy = false;
+    await v32RefreshAll();
+  }
+}
+
+function v32RenderPrompt() {
+  const box = $("relinkPrompt");
+  if (!box) return;
+  const p = v32.prompts[0];
+  box.hidden = !p;
+  if (!p) return;
+  $("relinkPromptTitle").textContent = "Restored " + p.name;
+  $("relinkPromptText").textContent = p.message;
+  $("relinkYes").disabled = false;
+  $("relinkNo").disabled = false;
+}
+
+async function v32AnswerRelink(yes) {
+  const p = v32.prompts[0];
+  if (!p) return;
+  $("relinkYes").disabled = true;
+  $("relinkNo").disabled = true;
+  try {
+    const res = await v32Request("/api/deleted/" + encodeURIComponent(p.id) + "/restore", "POST", { relink: !!yes });
+    v32.prompts.shift();
+    const warnings = res.warnings || [];
+    v32Message((yes ? "Put " + p.name + " back where it was used." : p.name + " was restored without changing your schedule or Favorite.") +
+      (warnings.length ? " " + warnings.join(" ") : ""), warnings.length > 0);
+  } catch (e) {
+    v32Message("Could not update your schedule and Favorite: " + e.message, true);
+  }
+  v32RenderPrompt();
+  await v32RefreshAll();
+}
+
+async function v32Restore(e) {
+  if (v32.busy) return;
+  v32.busy = true;
+  try {
+    const res = await v32Request("/api/deleted/" + encodeURIComponent(e.id) + "/restore", "POST", { relink: false });
+    v32Message(res.renamed
+      ? "Restored as " + res.name + " because you already have an item named " + e.name + "."
+      : "Restored " + res.name + ".");
+    if (res.relink_prompt && res.relink_prompt.needed) {
+      v32.prompts.push({ id: e.id, name: res.name, message: res.relink_prompt.message });
+      v32RenderPrompt();
+    }
+  } catch (err) {
+    v32Message("Could not restore: " + err.message, true);
+  } finally {
+    v32.busy = false;
+    await v32RefreshAll();
+  }
+}
+
+async function v32DeleteForever(e) {
+  if (v32.busy) return;
+  if (!window.confirm('Delete "' + e.name + '" forever? You will not be able to restore it.')) return;
+  v32.busy = true;
+  try {
+    await v32Request("/api/deleted/" + encodeURIComponent(e.id), "DELETE");
+    v32Message("Deleted " + e.name + " forever.");
+  } catch (err) {
+    v32Message("Could not delete forever: " + err.message, true);
+  } finally {
+    v32.busy = false;
+    await v32Refresh();
+  }
+}
+
+async function v32RenameLook(p) {
+  const name = window.prompt("New name for this saved look:", p.name);
+  if (name === null) return;
+  const clean = name.trim();
+  if (!clean || clean === p.name) return;
+  try {
+    await v32Request("/api/presets/" + encodeURIComponent(p.name) + "/rename", "POST", { name: clean });
+    v32Message("Renamed " + p.name + " to " + clean + ".");
+    await v32RefreshAll();
+  } catch (e) {
+    window.alert("Could not rename: " + e.message);
+  }
+}
+
+// Serialize editor previews, undo and redo so the lights and controls stay in sync.
+let v32EditorChain = Promise.resolve();
+function v32EditorQueue(fn) {
+  const run = v32EditorChain.then(fn, fn);
+  v32EditorChain = run.catch(() => {});
+  return run;
+}
+
+function v32EditorStep(direction) {
+  if (!v30.open) return Promise.resolve();
+  if (v30.debounce) {
+    clearTimeout(v30.debounce);
+    v30.debounce = null;
+    v30SendPreview();
+  }
+  return v32EditorQueue(async () => {
+    if (!v30.open) return;
+    try {
+      const endpoint = direction === "redo" ? "/api/editor/redo" : "/api/editor/undo";
+      const res = await api(endpoint, { method: "POST", body: "{}" });
+      if (res.draft) {
+        v30FillFromScene(Object.assign({}, res.draft, { name: $("seName")?.value || "" }));
+        if ($("seSpeed")) $("seSpeed").value = res.draft.speed;
+        if ($("seBrightness")) $("seBrightness").value = res.draft.brightness;
+      }
+      v30ApplyStatus(res);
+      if (typeof pollState === "function") pollState();
+    } catch (e) { console.error(e); }
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (!v30.open || e.defaultPrevented || e.altKey || !(e.ctrlKey || e.metaKey)) return;
+  const panel = $("sceneEditor");
+  const target = e.target;
+  if (!panel || panel.hidden) return;
+  const inside = panel.contains(target) || target === document.body || target === document.documentElement || target === document;
+  if (!inside) return;
+  if (target && (target.isContentEditable || target.tagName === "TEXTAREA" ||
+      (target.tagName === "INPUT" && ["text", "search", "email", "number", ""].includes((target.getAttribute("type") || "").toLowerCase())))) {
+    return; // Keep normal text editing in the scene name field.
+  }
+  const key = String(e.key || "").toLowerCase();
+  if (key === "z" && !e.shiftKey) {
+    e.preventDefault();
+    v30Undo();
+  } else if ((key === "y" && !e.shiftKey) || (key === "z" && e.shiftKey)) {
+    e.preventDefault();
+    v30Redo();
+  }
+});
+
+function initV32() {
+  $("seRedoBtn")?.addEventListener("click", v30Redo);
+  $("historyUndoBtn")?.addEventListener("click", () => v32Step("undo"));
+  $("historyRedoBtn")?.addEventListener("click", () => v32Step("redo"));
+  $("relinkYes")?.addEventListener("click", () => v32AnswerRelink(true));
+  $("relinkNo")?.addEventListener("click", () => v32AnswerRelink(false));
+  v32Refresh();
+  setInterval(() => { if (!document.hidden && !v32.busy) v32Refresh(); }, 5000);
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initV32);
+else initV32();

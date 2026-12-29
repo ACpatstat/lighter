@@ -57,7 +57,7 @@ from .scene_editor import SceneEditor
 from .known_devices import KnownDeviceTracker
 from .themes import THEMES_BY_ID as _DUP_THEMES_BY_ID
 
-APP_VERSION = "3.1.0"
+APP_VERSION = "3.2.0"
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -106,6 +106,8 @@ def _find_saved_look(name: str) -> Optional[str]:
 
 def _preset_display_name(target: str) -> str:
     t = str(target or "").strip()
+    if t.lower().startswith("detached:"):
+        return "Not linked (schedule time skipped)"
     sid = scenes_mod.normalize_scene(t)
     if sid == scenes_mod.FAVORITE_ID:
         try:
@@ -161,6 +163,8 @@ def _apply_custom_scene(cid: str) -> Dict[str, Any]:
 
 
 def apply_schedule_target(target: str) -> Dict[str, Any]:
+    if str(target or "").strip().lower().startswith("detached:"):
+        return {"ok": False, "skipped": True, "reason": "This schedule time is not linked to a saved look"}
     # Apply a scene, the Favorite Look, a quick preset, a saved look ("preset:Name", "saved:Name" or bare name) or a theme.
     t = str(target or "").strip()
     low = t.lower()
@@ -195,6 +199,8 @@ def validate_schedule_target(target: str) -> str:
     """Normalize a schedule target; raise ValueError if it is not a known scene, quick preset or saved look."""
     t = str(target or "").strip()
     low = t.lower()
+    if low.startswith("detached:"):
+        return t
     sid = scenes_mod.normalize_scene(t)
     if sid == scenes_mod.FAVORITE_ID:
         return "favorite"
@@ -248,6 +254,9 @@ scheduler = DailyScheduler(
     validate_target=validate_schedule_target,
     options=schedule_options,
 )
+
+from .scene_history import SceneHistory  # noqa: E402
+scene_history = SceneHistory(sys.modules[__name__])
 
 _usb_log = logging.getLogger("lighter.usb_watcher")
 
@@ -352,9 +361,11 @@ async def lifespan(_app: FastAPI):
     away_mode.start()
     scene_editor.start()
     known_devices.start()
+    scene_history.start()
     try:
         yield
     finally:
+        scene_history.stop()
         known_devices.stop()
         scene_editor.stop()
         away_mode.stop()
@@ -729,6 +740,7 @@ def get_presets() -> Dict[str, Any]:
 
 
 @app.post("/api/presets")
+@scene_history.track("save")
 def save_preset(body: PresetSave) -> Dict[str, Any]:
     try:
         saved = presets.save_from_state(body.name, engine.get_state())
@@ -747,11 +759,14 @@ def apply_preset(name: str) -> Dict[str, Any]:
 
 
 @app.delete("/api/presets/{name}")
+@scene_history.track("delete")
 def delete_preset(name: str) -> Dict[str, Any]:
+    trash = scene_history.stash("saved_look", name)
     ok = presets.delete(name)
     if ok:
         # v2.5: deleting the starred look falls back to the default Christmas Eve favorite.
         favorite.clear_if(name)
+    scene_history.finish_stash(trash)
     return {"ok": ok, **_decorate_presets(presets.list())}
 
 
@@ -991,19 +1006,22 @@ async def import_presets(request: Request):
     except ValueError as exc:
         return _bad_import(str(exc))
 
-    presets_mod.merge_looks(presets, clean)
+    def _apply_import():
+        presets_mod.merge_looks(presets, clean)
 
-    if fav_present:
-        if fav_value is None or (isinstance(fav_value, str) and not fav_value.strip()):
-            favorite.set(None)
-        elif isinstance(fav_value, str):
-            real = _find_saved_look(fav_value.strip())
-            if real is not None:
-                favorite.set(real)
-        elif isinstance(fav_value, dict) and isinstance(fav_value.get("preset"), str):
-            real = _find_saved_look(fav_value["preset"].strip())
-            if real is not None:
-                favorite.set(real)
+        if fav_present:
+            if fav_value is None or (isinstance(fav_value, str) and not fav_value.strip()):
+                favorite.set(None)
+            elif isinstance(fav_value, str):
+                real = _find_saved_look(fav_value.strip())
+                if real is not None:
+                    favorite.set(real)
+            elif isinstance(fav_value, dict) and isinstance(fav_value.get("preset"), str):
+                real = _find_saved_look(fav_value["preset"].strip())
+                if real is not None:
+                    favorite.set(real)
+
+    scene_history.run_tracked("import", _apply_import, (), {})
 
     total = len(presets.list().get("presets", []))
     return {
@@ -1737,6 +1755,7 @@ def list_custom_scenes() -> Dict[str, Any]:
 
 
 @app.post("/api/scenes/custom")
+@scene_history.track("save")
 def create_custom_scene(body: CustomSceneBody) -> Dict[str, Any]:
     try:
         scene, info = custom_scenes.create(body.model_dump(exclude_none=True))
@@ -1747,6 +1766,7 @@ def create_custom_scene(body: CustomSceneBody) -> Dict[str, Any]:
 
 
 @app.put("/api/scenes/custom/{scene_id}")
+@scene_history.track("update")
 def update_custom_scene(scene_id: str, body: CustomSceneBody) -> Dict[str, Any]:
     cid = custom_mod.custom_id_from_ref(scene_id) or scene_id.lower()
     try:
@@ -1760,10 +1780,12 @@ def update_custom_scene(scene_id: str, body: CustomSceneBody) -> Dict[str, Any]:
 
 
 @app.delete("/api/scenes/custom/{scene_id}")
+@scene_history.track("delete")
 def delete_custom_scene(scene_id: str) -> Dict[str, Any]:
     cid = custom_mod.custom_id_from_ref(scene_id) or scene_id.lower()
     used = _schedule_rows_using(cid)
     was_favorite = (favorite.get() or "").lower() == "scene:custom:" + cid
+    trash = scene_history.stash("custom_scene", cid)
     gone = custom_scenes.delete(cid)
     if gone is None:
         raise HTTPException(status_code=404, detail="Custom scene not found: " + scene_id)
@@ -1789,6 +1811,7 @@ def delete_custom_scene(scene_id: str) -> Dict[str, Any]:
         favorite.set(None)
         fav_cleared = True
         warnings.append("\u201c" + gone["name"] + "\u201d was your Favorite Look, so Favorite is back to Christmas Eve.")
+    scene_history.finish_stash(trash)
     return {"ok": True, "deleted": "custom:" + cid, "name": gone["name"], "warnings": warnings,
             "schedule_fallback_rows": fallback_rows, "favorite_reset": fav_cleared,
             "scenes": _scenes_payload()["scenes"]}
@@ -1988,6 +2011,7 @@ def _resolve_duplicate_source(scene_id: str) -> Tuple[str, Dict[str, Any]]:
 
 
 @app.post("/api/scenes/{scene_id:path}/duplicate")
+@scene_history.track("duplicate")
 def duplicate_scene(scene_id: str) -> Dict[str, Any]:
     """Create an editable copy. The UI opens it in the editor; this request alone doesn't change lights."""
     name, mapped = _resolve_duplicate_source(scene_id)
@@ -2032,3 +2056,72 @@ async def forget_missing_device(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
     except KeyError:
         raise HTTPException(status_code=404, detail="Known device not found")
+
+
+# ------------------------------------------------------------------ v3.2: redo, app-level history, Recently Deleted
+async def _v32_json(request: Request) -> Dict[str, Any]:
+    raw = await request.body()
+    if not raw.strip():
+        return {}
+    try:
+        body = json.loads(raw.decode("utf-8-sig"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Expected a JSON object")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object")
+    return body
+
+
+@app.post("/api/editor/redo")
+def editor_redo() -> Dict[str, Any]:
+    return scene_editor.redo()
+
+
+@app.get("/api/history")
+def get_scene_history() -> Dict[str, Any]:
+    return scene_history.status()
+
+
+@app.post("/api/history/undo")
+def undo_scene_history() -> Dict[str, Any]:
+    return scene_history.step("undo")
+
+
+@app.post("/api/history/redo")
+def redo_scene_history() -> Dict[str, Any]:
+    return scene_history.step("redo")
+
+
+@app.get("/api/deleted")
+def get_recently_deleted() -> Dict[str, Any]:
+    return scene_history.list_deleted()
+
+
+@app.post("/api/deleted/{deleted_id}/restore")
+async def restore_deleted(deleted_id: str, request: Request) -> Dict[str, Any]:
+    body = await _v32_json(request)
+    relink = body.get("relink", False)
+    if not isinstance(relink, bool):
+        raise HTTPException(status_code=400, detail="relink must be true or false")
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(scene_history.restore, deleted_id, relink)
+
+
+@app.delete("/api/deleted/{deleted_id}")
+def delete_deleted_forever(deleted_id: str) -> Dict[str, Any]:
+    return scene_history.delete_forever(deleted_id)
+
+
+@app.post("/api/presets/{name}/rename")
+async def rename_saved_look(name: str, request: Request) -> Dict[str, Any]:
+    body = await _v32_json(request)
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(scene_history.rename_saved, name, body.get("name"))
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> Response:
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+           '<circle cx="16" cy="16" r="14" fill="#FF1744"/>'
+           '<path d="M16 2a14 14 0 0 1 0 28z" fill="#00E676"/></svg>')
+    return Response(content=svg, media_type="image/svg+xml")
